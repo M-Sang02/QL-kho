@@ -30,10 +30,10 @@ enum class ThemeMode(val title: String) {
 
 data class AppAppearance(
     val mode: ThemeMode = ThemeMode.SYSTEM,
-    val backgroundHex: String = "#F3F8FC",
-    val buttonHex: String = "#0284C7",
-    val secondaryHex: String = "#E8F2FA",
-    val textHex: String = "#263238",
+    val backgroundHex: String = "#F7FBFF",
+    val buttonHex: String = "#0EA5E9",
+    val secondaryHex: String = "#E0F2FE",
+    val textHex: String = "#0B0F14",
     val customTextEnabled: Boolean = false,
     val bottomTabHeightDp: Float = 64f,
     val bottomTabSpacingDp: Float = 10f,
@@ -53,17 +53,18 @@ fun KhoTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val accent = colorFromHex(appearance.buttonHex) ?: Color(0xFF0284C7)
+    val accent = colorFromHex(appearance.buttonHex) ?: Color(0xFF0EA5E9)
     // Dark mode derives its secondary from the accent instead of reusing the
-    // light lavender value, so surfaces stay in one blue family.
+    // light blue value, so surfaces stay in one slate-blue family.
     val secondaryAccent = if (dark) {
-        accent.copy(alpha = 0.32f).compositeOver(Color(0xFF101820))
+        accent.copy(alpha = 0.32f).compositeOver(Color(0xFF0E1B22))
     } else {
         when {
-            appearance.secondaryHex.equals("#E8F2FA", ignoreCase = true) ||
+            appearance.secondaryHex.equals("#E0F2FE", ignoreCase = true) ||
+                appearance.secondaryHex.equals("#E8F2FA", ignoreCase = true) ||
                 appearance.secondaryHex.equals("#E8E1F2", ignoreCase = true) ->
-                Color(0xFFE8F2FA)
-            else -> colorFromHex(appearance.secondaryHex) ?: Color(0xFFE8F2FA)
+                Color(0xFFE0F2FE)
+            else -> colorFromHex(appearance.secondaryHex) ?: Color(0xFFE0F2FE)
         }
     }
     val customBackground = if (appearance.mode == ThemeMode.CUSTOM) {
@@ -71,7 +72,7 @@ fun KhoTheme(
     } else {
         null
     }
-    val systemBackground = if (dark) Color(0xFF0B1118) else Color(0xFFF3F8FC)
+    val systemBackground = if (dark) Color(0xFF0A161C) else Color(0xFFF7FBFF)
     val background = customBackground?.compositeOver(systemBackground) ?: systemBackground
     val textColor = when {
         appearance.customTextEnabled -> colorFromHex(appearance.textHex)
@@ -97,9 +98,9 @@ fun KhoTheme(
             onTertiary = Color(0xFF00344A),
             tertiaryContainer = Color(0xFF173B4F),
             onTertiaryContainer = Color(0xFFCDE9FF),
-            background = Color(0xFF0B1118),
+            background = Color(0xFF0A161C),
             onBackground = Color.White,
-            surface = Color(0xFF101820),
+            surface = Color(0xFF0E1B22),
             onSurface = Color.White,
             surfaceVariant = secondaryAccent,
             onSurfaceVariant = Color(0xFFC9D4DF),
@@ -109,13 +110,13 @@ fun KhoTheme(
             inversePrimary = Color(0xFF005B84),
             outline = Color(0xFF8B99A6),
             outlineVariant = Color(0xFF3A4754),
-            surfaceDim = Color(0xFF0B1118),
+            surfaceDim = Color(0xFF0A161C),
             surfaceBright = Color(0xFF2B3947),
-            surfaceContainerLowest = Color(0xFF0A0F15),
-            surfaceContainerLow = Color(0xFF131C24),
-            surfaceContainer = Color(0xFF17212A),
-            surfaceContainerHigh = Color(0xFF1C2731),
-            surfaceContainerHighest = Color(0xFF212D38),
+            surfaceContainerLowest = Color(0xFF081217),
+            surfaceContainerLow = Color(0xFF0E1B22),
+            surfaceContainer = Color(0xFF132129),
+            surfaceContainerHigh = Color(0xFF182831),
+            surfaceContainerHighest = Color(0xFF1C2E38),
             scrim = Color.Black
         )
     } else {
@@ -136,12 +137,12 @@ fun KhoTheme(
             onTertiary = Color.White,
             tertiaryContainer = Color(0xFFD3E5F3),
             onTertiaryContainer = Color(0xFF0C2F43),
-            background = Color(0xFFF3F8FC),
-            onBackground = Color(0xFF263238),
-            surface = Color(0xFFFAFCFE),
-            onSurface = Color(0xFF263238),
+            background = Color(0xFFF7FBFF),
+            onBackground = Color(0xFF0B0F14),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF0B0F14),
             surfaceVariant = secondaryAccent,
-            onSurfaceVariant = Color(0xFF425563),
+            onSurfaceVariant = Color(0xFF1F2A33),
             surfaceTint = accent,
             inverseSurface = Color(0xFF1B2733),
             inverseOnSurface = Color(0xFFEAF1F8),

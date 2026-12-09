@@ -21,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +74,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -276,11 +278,12 @@ private const val DEFAULT_QR_NOTE = "Nhấn giữ để sao chép"
 // Khoảng trống cuối danh sách để nội dung không nằm mãi dưới thanh tab nổi.
 private val BOTTOM_BAR_CLEARANCE = 104.dp
 
-// Ở màn hình ngang thanh tab nằm ở ray dọc bên trái nên chỉ cần lề đáy nhỏ.
+// Ở màn hình ngang thanh tab gộp thành một thanh ngang ở giữa đáy nên chừa
+// khoảng trống vừa đủ cho thanh đó.
 @Composable
 private fun bottomClearance(): androidx.compose.ui.unit.Dp =
     if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-        12.dp
+        96.dp
     } else {
         BOTTOM_BAR_CLEARANCE
     }
@@ -311,12 +314,12 @@ fun KhoApp(
     val landscapeCutout = WindowInsets.displayCutout.asPaddingValues()
     val layoutDirection = LocalLayoutDirection.current
     val landscapeSideStart = if (isLandscape) {
-        landscapeCutout.calculateStartPadding(layoutDirection) + 74.dp
+        landscapeCutout.calculateStartPadding(layoutDirection)
     } else {
         0.dp
     }
     val landscapeSideEnd = if (isLandscape) {
-        landscapeCutout.calculateEndPadding(layoutDirection) + 74.dp
+        landscapeCutout.calculateEndPadding(layoutDirection)
     } else {
         0.dp
     }
@@ -387,11 +390,21 @@ fun KhoApp(
                 mode = ThemeMode.entries.firstOrNull {
                     it.name == preferences.getString("theme_mode", ThemeMode.SYSTEM.name)
                 } ?: ThemeMode.SYSTEM,
-                backgroundHex = preferences.getString("background_hex", "#F3F8FC") ?: "#F3F8FC",
-                buttonHex = preferences.getString("button_hex", "#0284C7") ?: "#0284C7",
-                secondaryHex = (preferences.getString("secondary_hex", "#E8F2FA") ?: "#E8F2FA")
-                    .let { if (it.equals("#E8E1F2", ignoreCase = true)) "#E8F2FA" else it },
-                textHex = preferences.getString("text_hex", "#263238") ?: "#263238",
+                // The old light defaults are remapped to the sky-blue palette so
+                // installs that already saved them pick up the new look.
+                backgroundHex = (preferences.getString("background_hex", "#F7FBFF") ?: "#F7FBFF")
+                    .let { if (it.equals("#F3F8FC", ignoreCase = true)) "#F7FBFF" else it },
+                buttonHex = (preferences.getString("button_hex", "#0EA5E9") ?: "#0EA5E9")
+                    .let { if (it.equals("#0284C7", ignoreCase = true)) "#0EA5E9" else it },
+                secondaryHex = (preferences.getString("secondary_hex", "#E0F2FE") ?: "#E0F2FE")
+                    .let {
+                        when {
+                            it.equals("#E8E1F2", ignoreCase = true) ||
+                                it.equals("#E8F2FA", ignoreCase = true) -> "#E0F2FE"
+                            else -> it
+                        }
+                    },
+                textHex = preferences.getString("text_hex", "#0B0F14") ?: "#0B0F14",
                 customTextEnabled = preferences.getBoolean("custom_text_enabled", false),
                 bottomTabHeightDp = preferences.getFloat("bottom_tab_height_dp", 64f)
                     .coerceIn(48f, 72f),
@@ -1118,7 +1131,7 @@ fun KhoApp(
             topBar = {
                 if (!isLandscape) {
                 FrostedBackdrop(
-                    modifier = Modifier.fillMaxWidth().height(72.dp),
+                    modifier = Modifier.fillMaxWidth().height(84.dp),
                     tint = MaterialTheme.colorScheme.background,
                     enabled = appearance.glassEffectEnabled,
                     shape = androidx.compose.ui.graphics.RectangleShape
@@ -1128,12 +1141,12 @@ fun KhoApp(
                     navigationIcon = {
                         IconButton(
                             onClick = { scope.launch { drawerState.open() } },
-                            modifier = Modifier.size(56.dp)
+                            modifier = Modifier.size(64.dp)
                         ) {
                             Icon(
                                 Icons.Default.Menu,
                                 contentDescription = "Mở menu",
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(30.dp)
                             )
                         }
                     },
@@ -1152,7 +1165,7 @@ fun KhoApp(
                     actions = {
                         Box(
                             modifier = Modifier
-                                .size(64.dp)
+                                .size(72.dp)
                                 .pointerInput(tab) {
                                     detectTapGestures(
                                         onTap = {
@@ -1175,12 +1188,12 @@ fun KhoApp(
                             Icon(
                                 Icons.Default.Search,
                                 contentDescription = "Tìm sản phẩm",
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(30.dp)
                             )
                         }
                         IconButton(
                             onClick = { tab = 5 },
-                            modifier = Modifier.size(64.dp)
+                            modifier = Modifier.size(72.dp)
                         ) {
                             BadgedBox(
                                 badge = {
@@ -1192,7 +1205,7 @@ fun KhoApp(
                                 Icon(
                                     Icons.Default.Notifications,
                                     contentDescription = "Thông báo và báo cáo",
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(30.dp)
                                 )
                             }
                         }
@@ -1540,10 +1553,10 @@ fun KhoApp(
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
                     )
                 }
-                if (tab == 0 || tab == 8) {
+                if ((tab == 0 || tab == 8) && !isLandscape) {
                     val fabSize = 56.dp
                     val fabMargin = 16.dp
-                    val bottomReserve = if (isLandscape) 12.dp else BOTTOM_BAR_CLEARANCE
+                    val bottomReserve = BOTTOM_BAR_CLEARANCE
                     val density = LocalDensity.current
                     val archiveActions = tab == 0 &&
                         productFilter == ProductFilter.ARCHIVED &&
@@ -1753,7 +1766,7 @@ fun KhoApp(
                 } else if (tab == 6) {
                     val fabSize = 56.dp
                     val fabMargin = 16.dp
-                    val bottomReserve = if (isLandscape) 12.dp else BOTTOM_BAR_CLEARANCE
+                    val bottomReserve = if (isLandscape) 92.dp else BOTTOM_BAR_CLEARANCE
                     val density = LocalDensity.current
                     Box(
                         modifier = Modifier.fillMaxSize()
@@ -1948,199 +1961,177 @@ fun KhoApp(
                         }
                     }
                 } else {
-                    val selectedIndex = if (tab == 8) 0 else tab.coerceIn(0, tabItems.lastIndex)
-                    val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(end = 10.dp)
+                    val archiveActions = tab == 0 &&
+                        productFilter == ProductFilter.ARCHIVED &&
+                        archivedSelectionMode
+                    val quickActions = tab == 0 || tab == 8
+                    val selectedIds = selectedArchivedProductIds.toList()
+                    val dividerColor = MaterialTheme.colorScheme.outlineVariant
+                    // One horizontal glass bar keeps both action groups reachable
+                    // with the thumb; groups collapse on screens without QR/Add.
+                    @Composable
+                    fun BarAction(
+                        icon: androidx.compose.ui.graphics.vector.ImageVector,
+                        description: String,
+                        selected: Boolean = false,
+                        onClick: () -> Unit
                     ) {
-                        FrostedBackdrop(
+                        Box(
                             modifier = Modifier
-                                .width(56.dp)
-                                .height(
-                                    56.dp * tabItems.size +
-                                        appearance.bottomTabSpacingDp.dp * (tabItems.size - 1) +
-                                        14.dp
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    CircleShape
                                 )
-                                .pointerInput(Unit) {
-                                    var dragged = 0f
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { dragged = 0f },
-                                        onDragEnd = {
-                                            if (dragged < -56.dp.toPx()) {
-                                                scope.launch { drawerState.open() }
-                                            }
-                                            dragged = 0f
-                                        },
-                                        onDragCancel = { dragged = 0f }
-                                    ) { _, dragAmount ->
-                                        dragged += dragAmount
-                                    }
-                                },
-                            tint = MaterialTheme.colorScheme.background,
-                            enabled = appearance.glassEffectEnabled,
-                            shape = RoundedCornerShape(percent = 50),
-                            backdrop = glassBackdropState,
-                            blurRadius = appearance.glassBlurDp.dp,
-                            tintAlpha = appearance.glassBackgroundAlpha
+                                .clickable { onClick() },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Canvas(Modifier.matchParentSize().padding(vertical = 7.dp)) {
-                                val gap = appearance.bottomTabSpacingDp.dp.toPx()
-                                val slotHeight =
-                                    (size.height - gap * (tabItems.size - 1)) / tabItems.size
-                                val inset = 4.dp.toPx()
-                                val widthInset = 7.dp.toPx()
-                                drawRoundRect(
-                                    color = indicatorColor,
-                                    topLeft = Offset(
-                                        x = widthInset,
-                                        y = selectedIndex * (slotHeight + gap) + inset
-                                    ),
-                                    size = androidx.compose.ui.geometry.Size(
-                                        width = (size.width - widthInset * 2).coerceAtLeast(0f),
-                                        height = (slotHeight - inset * 2).coerceAtLeast(0f)
-                                    ),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(
-                                        x = size.width / 2,
-                                        y = size.width / 2
-                                    )
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.fillMaxSize().padding(vertical = 7.dp),
-                                verticalArrangement = Arrangement.spacedBy(
-                                    appearance.bottomTabSpacingDp.dp
-                                ),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                tabItems.forEachIndexed { index, (title, icon) ->
-                                    val selected = tab == index || (index == 0 && tab == 8)
-                                    Box(
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
-                                            .clickable { selectTab(index) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            icon,
-                                            contentDescription = title,
-                                            tint = if (selected) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onBackground
-                                            },
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            Icon(
+                                icon,
+                                contentDescription = description,
+                                tint = if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onBackground
+                                },
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
                     }
-                    Column(
+                    FrostedBackdrop(
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
+                            .align(Alignment.BottomCenter)
                             .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(start = 10.dp)
-                    ) {
-                        FrostedBackdrop(
-                            modifier = Modifier
-                                .width(56.dp)
-                                .height(
-                                    56.dp * 3 +
-                                        appearance.bottomTabSpacingDp.dp * 2 +
-                                        14.dp
-                                )
-                                .pointerInput(Unit) {
-                                    var dragged = 0f
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { dragged = 0f },
-                                        onDragEnd = {
-                                            if (dragged > 56.dp.toPx()) {
-                                                scope.launch { drawerState.open() }
-                                            }
-                                            dragged = 0f
-                                        },
-                                        onDragCancel = { dragged = 0f }
-                                    ) { _, dragAmount ->
-                                        dragged += dragAmount
-                                    }
-                                },
-                            tint = MaterialTheme.colorScheme.background,
-                            enabled = appearance.glassEffectEnabled,
-                            shape = RoundedCornerShape(percent = 50),
-                            backdrop = glassBackdropState,
-                            blurRadius = appearance.glassBlurDp.dp,
-                            tintAlpha = appearance.glassBackgroundAlpha
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxSize().padding(vertical = 7.dp),
-                                verticalArrangement = Arrangement.spacedBy(
-                                    appearance.bottomTabSpacingDp.dp
-                                ),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
-                                        .clickable { scope.launch { drawerState.open() } },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.Menu,
-                                        contentDescription = "Mở menu",
-                                        tint = MaterialTheme.colorScheme.onBackground,
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                            .padding(bottom = 10.dp)
+                            .height(62.dp)
+                            .pointerInput(Unit) {
+                                var dragged = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { dragged = 0f },
+                                    onDragEnd = {
+                                        if (dragged > 56.dp.toPx()) {
+                                            scope.launch { drawerState.open() }
+                                        }
+                                        dragged = 0f
+                                    },
+                                    onDragCancel = { dragged = 0f }
+                                ) { _, dragAmount ->
+                                    dragged += dragAmount
                                 }
-                                Box(
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
-                                        .pointerInput(tab) {
-                                            detectTapGestures(
-                                                onTap = {
+                            },
+                        tint = MaterialTheme.colorScheme.background,
+                        enabled = appearance.glassEffectEnabled,
+                        shape = RoundedCornerShape(percent = 50),
+                        backdrop = glassBackdropState,
+                        blurRadius = appearance.glassBlurDp.dp,
+                        tintAlpha = appearance.glassBackgroundAlpha
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            BarAction(Icons.Default.Menu, "Mở menu") {
+                                scope.launch { drawerState.open() }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Transparent, CircleShape)
+                                    .pointerInput(tab) {
+                                        detectTapGestures(
+                                            onTap = {
+                                                tab = 6
+                                                productFilter = ProductFilter.ALL
+                                                recentOnly = false
+                                            },
+                                            onLongPress = {
+                                                if (tab == 0 || tab == 8) {
+                                                    filterDialogVisible = true
+                                                } else {
                                                     tab = 6
                                                     productFilter = ProductFilter.ALL
                                                     recentOnly = false
-                                                },
-                                                onLongPress = {
-                                                    if (tab == 0 || tab == 8) {
-                                                        filterDialogVisible = true
-                                                    } else {
-                                                        tab = 6
-                                                        productFilter = ProductFilter.ALL
-                                                        recentOnly = false
-                                                    }
                                                 }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
+                                            }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Search,
+                                    contentDescription = "Tìm sản phẩm",
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Transparent, CircleShape)
+                                    .clickable { tab = 5 },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadLowStockIds.isNotEmpty()) {
+                                            Badge { Text(unreadLowStockIds.size.toString()) }
+                                        }
+                                    }
                                 ) {
                                     Icon(
-                                        Icons.Default.Search,
-                                        contentDescription = "Tìm sản phẩm",
+                                        Icons.Default.Notifications,
+                                        contentDescription = "Thông báo và báo cáo",
                                         tint = MaterialTheme.colorScheme.onBackground,
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
-                                        .clickable { tab = 5 },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    BadgedBox(
-                                        badge = {
-                                            if (unreadLowStockIds.isNotEmpty()) {
-                                                Badge {
-                                                    Text(unreadLowStockIds.size.toString())
-                                                }
-                                            }
+                            }
+                            if (quickActions) {
+                                BarAction(Icons.Default.QrCode2, "Mã QR") {
+                                    tab = 9
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp)
+                                    .width(1.dp)
+                                    .height(26.dp)
+                                    .background(dividerColor)
+                            )
+                            tabItems.forEachIndexed { index, (title, icon) ->
+                                BarAction(
+                                    icon,
+                                    title,
+                                    selected = tab == index || (index == 0 && tab == 8)
+                                ) { selectTab(index) }
+                            }
+                            if (quickActions) {
+                                if (archiveActions) {
+                                    BarAction(Icons.Default.Edit, "Xóa sản phẩm đã chọn") {
+                                        if (selectedIds.isNotEmpty()) {
+                                            confirmBulkArchiveDelete = true
                                         }
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Notifications,
-                                            contentDescription = "Thông báo và báo cáo",
-                                            tint = MaterialTheme.colorScheme.onBackground,
-                                            modifier = Modifier.size(24.dp)
-                                        )
+                                    }
+                                    BarAction(Icons.Default.Restore, "Khôi phục sản phẩm đã chọn") {
+                                        if (selectedIds.isNotEmpty()) {
+                                            vm.reactivateProducts(selectedIds)
+                                            selectedArchivedProductIds = emptySet()
+                                            archivedSelectionMode = false
+                                        }
+                                    }
+                                } else {
+                                    BarAction(Icons.Default.Add, "Thêm sản phẩm") {
+                                        vm.addDialog = true
                                     }
                                 }
                             }
@@ -4180,7 +4171,7 @@ private fun Inventory(
                 state = gridState,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(
-                    bottom = if (isLandscape) 16.dp else 10.dp + BOTTOM_BAR_CLEARANCE
+                    bottom = if (isLandscape) 96.dp else 10.dp + BOTTOM_BAR_CLEARANCE
                 ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -4466,11 +4457,21 @@ private fun ProductGridCard(
     onEditUnitLabel: () -> Unit
 ) {
     val primaryBranch = product.branches.firstOrNull()
+    val surface = MaterialTheme.colorScheme.surface
+    // A hairline translucent border keeps the cards separated from the page
+    // gradient without looking outlined in either theme.
+    val cardBorder = if (surface.luminance() > 0.5f) {
+        Color.White.copy(alpha = 0.9f)
+    } else {
+        Color.White.copy(alpha = 0.26f)
+    }
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, cardBorder, RoundedCornerShape(18.dp)),
         shape = RoundedCornerShape(18.dp),
         colors = androidx.compose.material3.CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+            containerColor = surface.copy(alpha = 0.72f)
         )
     ) {
         Column(Modifier.padding(8.dp)) {
@@ -5805,7 +5806,7 @@ private fun ColorPickerDialog(
     onDismiss: () -> Unit,
     onApply: (String) -> Unit
 ) {
-    val initialColor = colorFromHex(initialHex) ?: Color(0xFF0284C7)
+    val initialColor = colorFromHex(initialHex) ?: Color(0xFF0EA5E9)
     val hsv = remember(initialHex) {
         FloatArray(3).also {
             android.graphics.Color.colorToHSV(initialColor.toArgb(), it)
@@ -6583,7 +6584,7 @@ private fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("#0284C7", "#15803D", "#C2410C", "#BE123C").forEach { hex ->
+                        listOf("#0EA5E9", "#15803D", "#C2410C", "#BE123C").forEach { hex ->
                             Surface(
                                 modifier = Modifier.weight(1f).height(38.dp).clickable {
                                     buttonHex = hex
