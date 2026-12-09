@@ -74,6 +74,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
@@ -95,6 +98,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
@@ -216,6 +220,7 @@ import com.kho.glass.data.MovementSync
 import com.kho.glass.data.StockMovementView
 import com.kho.glass.data.Product
 import com.kho.glass.data.SalesOrder
+import com.kho.glass.data.SalesOrderLine
 import com.kho.glass.data.UnitBranch
 import com.kho.glass.data.UnitType
 import com.kho.glass.data.calculateAmount
@@ -385,6 +390,7 @@ fun KhoApp(
     val products = productSnapshot.products
     val archivedProducts by vm.archivedProducts.collectAsState()
     val orders by vm.orders.collectAsState()
+    val orderLines by vm.orderLines.collectAsState()
     val stockMovements by vm.stockMovements.collectAsState()
     val productsLoaded = productSnapshot.loaded
     val lowStockCount = products.count { product -> product.branches.any(::isLowStock) }
@@ -539,6 +545,7 @@ fun KhoApp(
     var productEditTarget by remember { mutableStateOf<Product?>(null) }
     var scrollToInventoryProductId by remember { mutableStateOf<String?>(null) }
     var highlightedInventoryProductId by remember { mutableStateOf<String?>(null) }
+    var reportsStartTab by remember { mutableIntStateOf(0) }
     var pendingProductImageUri by remember { mutableStateOf<Uri?>(null) }
     var showSharedImageDialog by remember { mutableStateOf(false) }
     var sharedProductQuery by remember { mutableStateOf("") }
@@ -1113,6 +1120,7 @@ fun KhoApp(
                             selected = tab == 5,
                             icon = { Icon(Icons.Default.Notifications, null) },
                             onClick = {
+                                reportsStartTab = 0
                                 tab = 5
                                 scope.launch { drawerState.close() }
                             }
@@ -1197,7 +1205,10 @@ fun KhoApp(
                             )
                         }
                         IconButton(
-                            onClick = { tab = 5 },
+                            onClick = {
+                                reportsStartTab = 1
+                                tab = 5
+                            },
                             modifier = Modifier.size(72.dp)
                         ) {
                             BadgedBox(
@@ -1508,9 +1519,12 @@ fun KhoApp(
                         onManage = { qrActionsVisible = true }
                     )
                     else -> Reports(
-                        products,
-                        orders,
-                        unreadLowStockIds.size,
+                        products = products,
+                        archivedProducts = archivedProducts,
+                        orders = orders,
+                        orderLines = orderLines,
+                        unreadLowStockCount = unreadLowStockIds.size,
+                        initialTab = reportsStartTab,
                         onMarkLowStockRead = {
                             val current = currentLowStockLevelsUpdated
                             knownLowStockLevels = current
@@ -2107,7 +2121,10 @@ fun KhoApp(
                                         .weight(1f)
                                         .fillMaxWidth()
                                         .clip(slotShape)
-                                        .clickable { tab = 5 },
+                                        .clickable {
+                                            reportsStartTab = 1
+                                            tab = 5
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     BadgedBox(
@@ -4594,30 +4611,44 @@ private fun ProductGridCard(
                 .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .pointerInput(product.id, archived, selectionMode) {
+                    // A tap must not fire after the list has been scrolled, so
+                    // cancel as soon as the finger travels past touch slop.
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val downAt = SystemClock.uptimeMillis()
                         var longPressed = false
+                        var dragged = false
                         var finished = false
                         while (!finished) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id }
-                            if (change == null || !change.pressed) {
-                                if (!longPressed) {
+                            if (change == null) {
+                                finished = true
+                            } else if (!change.pressed) {
+                                if (!longPressed && !dragged) {
                                     if (selectionMode) onToggleSelection()
                                     else if (product.imagePath != null) onImageClick()
                                 }
                                 finished = true
-                            } else if (
-                                archived &&
-                                !longPressed &&
-                                SystemClock.uptimeMillis() - downAt >= 2_000L
-                            ) {
-                                longPressed = true
-                                onLongPress()
-                                change.consume()
-                            } else if (longPressed) {
-                                change.consume()
+                            } else {
+                                if (!dragged &&
+                                    (change.position - down.position).getDistance() > touchSlop
+                                ) {
+                                    dragged = true
+                                }
+                                if (
+                                    archived &&
+                                    !longPressed &&
+                                    !dragged &&
+                                    SystemClock.uptimeMillis() - downAt >= 2_000L
+                                ) {
+                                    longPressed = true
+                                    onLongPress()
+                                    change.consume()
+                                } else if (longPressed) {
+                                    change.consume()
+                                }
                             }
                         }
                     }
@@ -5540,20 +5571,85 @@ private fun OrderCard(
     }
 }
 
+private enum class ReportsSection(val title: String) {
+    CHART("Biểu đồ"),
+    NOTIFICATIONS("Thông báo")
+}
+
 @Composable
 private fun Reports(
     products: List<Product>,
+    archivedProducts: List<Product>,
     orders: List<SalesOrder>,
+    orderLines: List<SalesOrderLine>,
     unreadLowStockCount: Int,
+    initialTab: Int = 0,
     onMarkLowStockRead: () -> Unit
 ) {
-    var summaryExpanded by remember { mutableStateOf(true) }
+    var section by remember(initialTab) {
+        mutableStateOf(
+            if (initialTab == 1) ReportsSection.NOTIFICATIONS else ReportsSection.CHART
+        )
+    }
+    var detailsExpanded by remember { mutableStateOf(false) }
     val activeOrders = orders.filter { it.status != "CANCELLED" }
     val totalReceived = activeOrders.sumOf { it.paidAmount }
     val receivable = activeOrders.sumOf { (it.totalAmount - it.paidAmount).coerceAtLeast(0L) }
     val stockValue = products.sumOf { product ->
         product.branches.sumOf { calculateAmount(it.stock, it.buyPrice) }
     }
+    val now = System.currentTimeMillis()
+    val monthStart = Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val dayStarts = mutableListOf<Long>()
+    val dailyRevenue = mutableListOf<Long>()
+    val dailyOrderCounts = mutableListOf<Int>()
+    run {
+        val cursor = Calendar.getInstance().apply { timeInMillis = monthStart }
+        while (cursor.timeInMillis <= now) {
+            val start = cursor.timeInMillis
+            cursor.add(Calendar.DAY_OF_MONTH, 1)
+            val end = cursor.timeInMillis
+            val dayOrders = activeOrders.filter { it.createdAt >= start && it.createdAt < end }
+            dayStarts += start
+            dailyRevenue += dayOrders.sumOf { it.totalAmount }
+            dailyOrderCounts += dayOrders.size
+        }
+    }
+    val rangeRevenue = dailyRevenue.sum()
+    val previousStart = Calendar.getInstance().apply {
+        timeInMillis = monthStart
+        add(Calendar.DAY_OF_MONTH, -dayStarts.size.coerceAtLeast(1))
+    }.timeInMillis
+    val previousRevenue = activeOrders
+        .filter { it.createdAt >= previousStart && it.createdAt < monthStart }
+        .sumOf { it.totalAmount }
+    val revenueChangePercent = if (previousRevenue > 0L) {
+        (rangeRevenue - previousRevenue).toFloat() * 100f / previousRevenue
+    } else {
+        0f
+    }
+    val todayStart = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val todayOrders = activeOrders.filter { it.createdAt >= todayStart }
+    val todayOrderIds = todayOrders.map { it.id }.toSet()
+    val branchBuyPrices = (products + archivedProducts)
+        .flatMap { it.branches }
+        .associate { it.id to it.buyPrice }
+    val todayCost = orderLines
+        .filter { it.orderId in todayOrderIds }
+        .sumOf { calculateAmount(it.quantity, branchBuyPrices[it.branchId] ?: 0L) }
+    val todayProfit = todayOrders.sumOf { it.totalAmount } - todayCost
+
     LazyColumn(
         Modifier.fillMaxSize().padding(16.dp),
         contentPadding = PaddingValues(bottom = bottomClearance()),
@@ -5561,68 +5657,369 @@ private fun Reports(
     ) {
         item { Text("Thông báo & báo cáo", style = MaterialTheme.typography.headlineMedium) }
         item {
-            val lowStock = products.flatMap { product ->
-                product.branches.filter(::isLowStock).map { branch -> product.name to branch }
+            ReportsSectionRow(
+                selected = section,
+                unreadCount = unreadLowStockCount,
+                onSelect = { section = it }
+            )
+        }
+        if (section == ReportsSection.CHART) {
+            item {
+                RevenueOverviewCard(
+                    rangeStart = monthStart,
+                    rangeEnd = now,
+                    revenue = rangeRevenue,
+                    changePercent = revenueChangePercent,
+                    values = dailyRevenue,
+                    dayStarts = dayStarts,
+                    orderCounts = dailyOrderCounts,
+                    expanded = detailsExpanded,
+                    onToggleDetails = { detailsExpanded = !detailsExpanded }
+                )
             }
-            GlassCard(Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Cần chú ý",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OverviewStatCard(
+                        "Lợi nhuận",
+                        "Hôm nay",
+                        money(todayProfit),
+                        Modifier.weight(1f)
                     )
-                    if (unreadLowStockCount > 0) {
-                        IconButton(
-                            onClick = onMarkLowStockRead,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "Đánh dấu cảnh báo đã đọc"
+                    OverviewStatCard(
+                        "Đơn hàng",
+                        "Hôm nay",
+                        todayOrders.size.toString(),
+                        Modifier.weight(1f)
+                    )
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OverviewStatCard(
+                        "Đã thu",
+                        "Tổng",
+                        money(totalReceived),
+                        Modifier.weight(1f)
+                    )
+                    OverviewStatCard(
+                        "Công nợ",
+                        "Tổng",
+                        money(receivable),
+                        Modifier.weight(1f)
+                    )
+                }
+            }
+            item {
+                OverviewStatCard(
+                    "Tồn kho",
+                    "Chi phí",
+                    money(stockValue),
+                    Modifier.fillMaxWidth()
+                )
+            }
+        } else {
+            item {
+                val lowStock = products.flatMap { product ->
+                    product.branches.filter(::isLowStock).map { branch -> product.name to branch }
+                }
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Cần chú ý",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        if (unreadLowStockCount > 0) {
+                            IconButton(
+                                onClick = onMarkLowStockRead,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Đánh dấu cảnh báo đã đọc"
+                                )
+                            }
+                        }
+                    }
+                    if (lowStock.isEmpty()) {
+                        Text("Không có mặt hàng nào sắp hết.")
+                    } else {
+                        lowStock.forEach { (name, branch) ->
+                            Text(
+                                "$name · ${branch.name}: ${quantity(branch.stock, branch.unitType)}",
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
                     }
                 }
-                if (lowStock.isEmpty()) {
-                    Text("Không có mặt hàng nào sắp hết.")
-                } else {
-                    lowStock.forEach { (name, branch) ->
-                        Text(
-                            "$name · ${branch.name}: ${quantity(branch.stock, branch.unitType)}",
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
             }
         }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+    }
+}
+
+@Composable
+private fun ReportsSectionRow(
+    selected: ReportsSection,
+    unreadCount: Int,
+    onSelect: (ReportsSection) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        listOf(ReportsSection.CHART, ReportsSection.NOTIFICATIONS).forEach { item ->
+            val isSelected = item == selected
+            val shape = RoundedCornerShape(percent = 50)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(shape)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        else Color.Transparent
+                    )
+                    .border(
+                        1.dp,
+                        if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant,
+                        shape
+                    )
+                    .clickable { onSelect(item) }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Tổng hợp",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleLarge
+                    if (item == ReportsSection.NOTIFICATIONS && unreadCount > 0) {
+                        "${item.title} · $unreadCount"
+                    } else {
+                        item.title
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                IconButton(onClick = { summaryExpanded = !summaryExpanded }) {
+            }
+        }
+    }
+}
+
+@Composable
+private fun RevenueOverviewCard(
+    rangeStart: Long,
+    rangeEnd: Long,
+    revenue: Long,
+    changePercent: Float,
+    values: List<Long>,
+    dayStarts: List<Long>,
+    orderCounts: List<Int>,
+    expanded: Boolean,
+    onToggleDetails: () -> Unit
+) {
+    val rangeFormat = remember { SimpleDateFormat("d/M/yyyy", Locale("vi", "VN")) }
+    val detailFormat = remember { SimpleDateFormat("dd/MM", Locale("vi", "VN")) }
+    val accent = MaterialTheme.colorScheme.primary
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                .padding(vertical = 9.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.CalendarMonth,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${rangeFormat.format(Date(rangeStart))} - ${rangeFormat.format(Date(rangeEnd))}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = accent
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Text("Doanh thu", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                money(revenue),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineMedium,
+                color = accent,
+                maxLines = 1
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(
-                        if (summaryExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (summaryExpanded) "Thu gọn tổng hợp" else "Mở tổng hợp"
+                        if (changePercent < 0f) Icons.Default.ArrowDownward
+                        else Icons.Default.ArrowUpward,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        String.format(
+                            Locale("vi", "VN"),
+                            "%.2f%%",
+                            kotlin.math.abs(changePercent)
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
-        if (summaryExpanded) {
-            item { Metric("Số đơn", orders.size.toString()) }
-            item { Metric("Đã thu", money(totalReceived)) }
-            item { Metric("Công nợ", money(receivable)) }
-            item { Metric("Giá trị tồn theo giá nhập gần nhất", money(stockValue)) }
+        Spacer(Modifier.height(16.dp))
+        RevenueChart(values, Modifier.fillMaxWidth().height(190.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            TextButton(onClick = onToggleDetails) {
+                Text(if (expanded) "THU GỌN" else "XEM CHI TIẾT")
+            }
+        }
+        if (expanded) {
+            dayStarts.forEachIndexed { index, start ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "${detailFormat.format(Date(start))} · ${orderCounts.getOrElse(index) { 0 }} đơn",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        money(values.getOrElse(index) { 0L }),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun RevenueChart(values: List<Long>, modifier: Modifier = Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+    val chartMax = (values.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    val ticks = listOf(1.0, 0.75, 0.5, 0.25, 0.0).map { (chartMax.toDouble() * it).toLong() }
+    Row(modifier) {
+        Column(
+            modifier = Modifier.width(54.dp).fillMaxHeight(),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.End
+        ) {
+            ticks.forEach { tick ->
+                Text(
+                    compactMoney(tick),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Canvas(Modifier.weight(1f).fillMaxHeight()) {
+            val width = size.width
+            val height = size.height
+            val stepY = height / 4f
+            val dash = PathEffect.dashPathEffect(floatArrayOf(7f, 9f))
+            for (index in 0..4) {
+                val y = stepY * index
+                drawLine(
+                    color = gridColor,
+                    start = Offset(0f, y),
+                    end = Offset(width, y),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dash
+                )
+            }
+            drawLine(
+                color = gridColor,
+                start = Offset(0f, 0f),
+                end = Offset(0f, height),
+                strokeWidth = 1.dp.toPx()
+            )
+            if (values.isNotEmpty()) {
+                val points = values.mapIndexed { index, value ->
+                    val x = if (values.size == 1) width / 2f
+                    else width * index / (values.size - 1f)
+                    val y = height - (value.toFloat() / chartMax.toFloat()) * height
+                    Offset(x, y)
+                }
+                val areaPath = Path().apply {
+                    moveTo(points.first().x, height)
+                    points.forEach { lineTo(it.x, it.y) }
+                    lineTo(points.last().x, height)
+                    close()
+                }
+                drawPath(
+                    areaPath,
+                    Brush.verticalGradient(
+                        listOf(accent.copy(alpha = 0.30f), accent.copy(alpha = 0.0f))
+                    )
+                )
+                val linePath = Path().apply {
+                    moveTo(points.first().x, points.first().y)
+                    points.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                drawPath(
+                    linePath,
+                    accent,
+                    style = Stroke(width = 2.5.dp.toPx())
+                )
+                points.forEach { point ->
+                    drawCircle(accent, radius = 3.dp.toPx(), center = point)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewStatCard(
+    title: String,
+    subtitle: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(modifier) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+private fun compactMoney(value: Long): String = when {
+    value >= 1_000_000_000L ->
+        String.format(Locale("vi", "VN"), "%.1fT", value / 1_000_000_000.0)
+    value >= 1_000_000L ->
+        String.format(Locale("vi", "VN"), "%.1fTr", value / 1_000_000.0)
+    value >= 1_000L ->
+        String.format(Locale("vi", "VN"), "%.0fk", value / 1_000.0)
+    else -> value.toString()
 }
 
 @Composable

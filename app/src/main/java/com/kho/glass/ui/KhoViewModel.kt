@@ -133,6 +133,11 @@ class KhoViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList()
     )
+    val orderLines = store.orderLines.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
     val stockMovements = store.stockMovements.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),

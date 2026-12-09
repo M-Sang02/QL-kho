@@ -310,6 +310,9 @@ interface KhoDao {
     @Query("SELECT * FROM sales_order_lines WHERE orderId = :orderId ORDER BY position")
     fun observeOrderLines(orderId: String): Flow<List<SalesOrderLineRecord>>
 
+    @Query("SELECT * FROM sales_order_lines")
+    fun observeAllOrderLines(): Flow<List<SalesOrderLineRecord>>
+
     @Query("SELECT * FROM sales_order_lines WHERE orderId = :orderId")
     suspend fun getOrderLines(orderId: String): List<SalesOrderLineRecord>
 
@@ -745,6 +748,25 @@ class LocalStore(
             records.map { it.toModel() }
         }
     }
+
+    val orderLines: Flow<List<SalesOrderLine>> =
+        database.dao().observeAllOrderLines().let { rows ->
+            rows.map { records ->
+                records.map {
+                    SalesOrderLine(
+                        id = it.id,
+                        orderId = it.orderId,
+                        branchId = it.branchId,
+                        productName = it.productName,
+                        branchName = it.branchName,
+                        quantity = it.quantity,
+                        unitPrice = it.unitPrice,
+                        lineTotal = it.lineTotal,
+                        productDeleted = it.productDeleted
+                    )
+                }
+            }
+        }
 
     val stockMovements: Flow<List<StockMovementView>> = database.dao().observeStockMovements()
 
