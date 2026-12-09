@@ -2,6 +2,7 @@ package com.kho.glass.ui
 
 import android.app.Application
 import android.database.sqlite.SQLiteException
+import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -13,6 +14,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kho.glass.data.LocalStore
 import com.kho.glass.data.ArchivedProductCleanupWorker
+import com.kho.glass.data.MovementSync
 import com.kho.glass.data.PocketBaseWarehouseSync
 import com.kho.glass.data.InventoryImportDecision
 import com.kho.glass.data.Product
@@ -25,12 +27,14 @@ import com.kho.glass.data.calculateAmount
 import com.kho.glass.data.parseCurrencyInput
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SaleDraftLine(
     val branchId: String,
@@ -268,6 +272,34 @@ class KhoViewModel(
     fun importInventory(decisions: List<InventoryImportDecision>) = performAction {
         store.importInventory(decisions)
         message = "Đã nhập dữ liệu kho; hàng bỏ qua không bị thay đổi và đơn cũ được giữ."
+    }
+
+    fun exportSyncFile(uri: Uri) = performAction {
+        val count = withContext(Dispatchers.IO) {
+            val changes = store.exportSyncMovements()
+            MovementSync.write(getApplication<Application>(), uri, changes)
+            changes.size
+        }
+        message = if (count == 0) {
+            "Không có thay đổi kho nào trong 30 ngày để xuất."
+        } else {
+            "Đã xuất $count thay đổi kho trong 30 ngày."
+        }
+    }
+
+    fun importSyncFile(uri: Uri) = performAction {
+        val result = withContext(Dispatchers.IO) {
+            val entries = MovementSync.read(getApplication<Application>(), uri)
+            store.applySyncedMovements(entries)
+        }
+        message = buildString {
+            append("Đã áp dụng ${result.applied} thay đổi đồng bộ")
+            if (result.skipped > 0) append(", bỏ qua ${result.skipped}")
+            if (result.unmatched > 0) {
+                append(", không khớp ${result.unmatched} thay đổi (thiếu sản phẩm/đơn vị)")
+            }
+            append(".")
+        }
     }
 
     fun receiveStock(branchId: String, quantity: String, unitCost: String) = performAction {

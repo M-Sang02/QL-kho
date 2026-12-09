@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.ClipData
 import android.content.Intent
+import android.content.res.Configuration
 import android.database.sqlite.SQLiteException
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -37,9 +38,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -85,11 +88,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Visibility
@@ -176,6 +182,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -186,6 +193,7 @@ import com.kho.glass.data.InventoryBackupProduct
 import com.kho.glass.data.DuplicateImportAction
 import com.kho.glass.data.InventoryImportDecision
 import com.kho.glass.data.LocalStore
+import com.kho.glass.data.MovementSync
 import com.kho.glass.data.StockMovementView
 import com.kho.glass.data.Product
 import com.kho.glass.data.SalesOrder
@@ -256,6 +264,15 @@ private const val DEFAULT_QR_NOTE = "Nhấn giữ để sao chép"
 // Khoảng trống cuối danh sách để nội dung không nằm mãi dưới thanh tab nổi.
 private val BOTTOM_BAR_CLEARANCE = 104.dp
 
+// Ở màn hình ngang thanh tab nằm ở ray dọc bên trái nên chỉ cần lề đáy nhỏ.
+@Composable
+private fun bottomClearance(): androidx.compose.ui.unit.Dp =
+    if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        12.dp
+    } else {
+        BOTTOM_BAR_CLEARANCE
+    }
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun KhoApp(
@@ -277,6 +294,8 @@ fun KhoApp(
 ) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
+    val isLandscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val preferences = remember(context) {
         context.getSharedPreferences("kho-glass-preferences", Context.MODE_PRIVATE).also {
             if (!it.getBoolean("glass_effect_default_off_migrated", false)) {
@@ -1008,6 +1027,7 @@ fun KhoApp(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                if (!isLandscape) {
                 FrostedBackdrop(
                     modifier = Modifier.fillMaxWidth().height(72.dp),
                     tint = MaterialTheme.colorScheme.background,
@@ -1092,6 +1112,7 @@ fun KhoApp(
                         containerColor = Color.Transparent
                     )
                 )
+                }
                 }
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -1304,6 +1325,8 @@ fun KhoApp(
                         onAppearanceChange = { appearance = it },
                         onBackupMessage = { vm.message = it },
                         onImport = vm::importInventory,
+                        onExportSyncFile = vm::exportSyncFile,
+                        onImportSyncFile = vm::importSyncFile,
                         onDeleteAllProducts = vm::permanentlyDeleteAllProducts
                     )
                     6 -> SearchScreen(
@@ -1426,6 +1449,7 @@ fun KhoApp(
                 if (tab == 0 || tab == 8) {
                     val fabSize = 56.dp
                     val fabMargin = 16.dp
+                    val bottomReserve = if (isLandscape) 12.dp else BOTTOM_BAR_CLEARANCE
                     val density = LocalDensity.current
                     val archiveActions = tab == 0 &&
                         productFilter == ProductFilter.ARCHIVED &&
@@ -1442,7 +1466,7 @@ fun KhoApp(
                                 x = fabMargin +
                                     (maxWidth - fabSize - fabMargin * 2).coerceAtLeast(0.dp) * fabX,
                                 y = fabMargin +
-                                    (maxHeight - fabSize - fabMargin * 2 - BOTTOM_BAR_CLEARANCE).coerceAtLeast(0.dp) * fabY
+                                    (maxHeight - fabSize - fabMargin * 2 - bottomReserve).coerceAtLeast(0.dp) * fabY
                             )
                             .size(fabSize)
                             .pointerInput(
@@ -1485,7 +1509,7 @@ fun KhoApp(
                                                 }
                                             val availableHeight =
                                                 with(density) {
-                                                    (containerHeight - fabSize - fabMargin * 2 - BOTTOM_BAR_CLEARANCE)
+                                                    (containerHeight - fabSize - fabMargin * 2 - bottomReserve)
                                                         .coerceAtLeast(0.dp).toPx()
                                                 }
                                             updateFabPosition(
@@ -1542,7 +1566,7 @@ fun KhoApp(
                                     (containerWidth - fabSize - fabMargin * 2)
                                         .coerceAtLeast(0.dp) * qrX,
                                 y = fabMargin +
-                                    (containerHeight - fabSize - fabMargin * 2 - BOTTOM_BAR_CLEARANCE)
+                                    (containerHeight - fabSize - fabMargin * 2 - bottomReserve)
                                         .coerceAtLeast(0.dp) * qrY
                             )
                             .size(fabSize)
@@ -1586,7 +1610,7 @@ fun KhoApp(
                                                     .coerceAtLeast(0.dp).toPx()
                                             }
                                             val availableHeight = with(density) {
-                                                (containerHeight - fabSize - fabMargin * 2 - BOTTOM_BAR_CLEARANCE)
+                                                (containerHeight - fabSize - fabMargin * 2 - bottomReserve)
                                                     .coerceAtLeast(0.dp).toPx()
                                             }
                                             if (availableWidth > 0f) {
@@ -1635,6 +1659,7 @@ fun KhoApp(
                 } else if (tab == 6) {
                     val fabSize = 56.dp
                     val fabMargin = 16.dp
+                    val bottomReserve = if (isLandscape) 12.dp else BOTTOM_BAR_CLEARANCE
                     val density = LocalDensity.current
                     Box(
                         modifier = Modifier.fillMaxSize()
@@ -1654,7 +1679,7 @@ fun KhoApp(
                                             .coerceAtLeast(0.dp) *
                                         filterFabX,
                                     y = fabMargin +
-                                        (containerHeight - fabSize - fabMargin * 2 - BOTTOM_BAR_CLEARANCE)
+                                        (containerHeight - fabSize - fabMargin * 2 - bottomReserve)
                                             .coerceAtLeast(0.dp) * filterFabY
                                 )
                                 .size(fabSize)
@@ -1687,7 +1712,7 @@ fun KhoApp(
                                                         .coerceAtLeast(0.dp).toPx()
                                                 }
                                                 val availableHeight = with(density) {
-                                                    (containerHeight - fabSize - fabMargin * 2 - BOTTOM_BAR_CLEARANCE)
+                                                    (containerHeight - fabSize - fabMargin * 2 - bottomReserve)
                                                         .coerceAtLeast(0.dp).toPx()
                                                 }
                                                 if (availableWidth > 0f) {
@@ -1742,74 +1767,195 @@ fun KhoApp(
                         scope.launch { inventoryGridState.animateScrollToItem(0) }
                     }
                 }
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                ) {
-                    FrostedBackdrop(
+                if (!isLandscape) {
+                    Column(
                         modifier = Modifier
+                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 8.dp)
-                            .height(appearance.bottomTabHeightDp.dp),
-                        tint = MaterialTheme.colorScheme.background,
-                        enabled = appearance.glassEffectEnabled,
-                        shape = RoundedCornerShape(percent = 50),
-                        backdrop = glassBackdropState,
-                        blurRadius = appearance.glassBlurDp.dp,
-                        tintAlpha = appearance.glassBackgroundAlpha
+                            .padding(bottom = 6.dp)
                     ) {
-                        val selectedIndex = if (tab == 8) 0 else tab.coerceIn(0, tabItems.lastIndex)
-                        val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
-                        Canvas(Modifier.matchParentSize().padding(horizontal = 10.dp)) {
-                            val gap = appearance.bottomTabSpacingDp.dp.toPx()
-                            val slotWidth = (size.width - gap * (tabItems.size - 1)) / tabItems.size
-                            val inset = 4.dp.toPx()
-                            val heightInset = 7.dp.toPx()
-                            drawRoundRect(
-                                color = indicatorColor,
-                                topLeft = Offset(
-                                    x = selectedIndex * (slotWidth + gap) + inset,
-                                    y = heightInset
-                                ),
-                                size = androidx.compose.ui.geometry.Size(
-                                    width = (slotWidth - inset * 2).coerceAtLeast(0f),
-                                    height = (size.height - heightInset * 2).coerceAtLeast(0f)
-                                ),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(
-                                    x = size.height / 2,
-                                    y = size.height / 2
-                                )
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(
-                                appearance.bottomTabSpacingDp.dp
-                            ),
-                            verticalAlignment = Alignment.CenterVertically
+                        FrostedBackdrop(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 8.dp)
+                                .height(appearance.bottomTabHeightDp.dp),
+                            tint = MaterialTheme.colorScheme.background,
+                            enabled = appearance.glassEffectEnabled,
+                            shape = RoundedCornerShape(percent = 50),
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp,
+                            tintAlpha = appearance.glassBackgroundAlpha
                         ) {
-                            tabItems.forEachIndexed { index, (title, icon) ->
-                                val selected = tab == index || (index == 0 && tab == 8)
-                                Box(
-                                    modifier = Modifier.weight(1f).fillMaxHeight()
-                                        .clickable { selectTab(index) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        icon,
-                                        contentDescription = title,
-                                        tint = if (selected) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onBackground
-                                        },
-                                        modifier = Modifier.size(24.dp)
+                            val selectedIndex = if (tab == 8) 0 else tab.coerceIn(0, tabItems.lastIndex)
+                            val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
+                            Canvas(Modifier.matchParentSize().padding(horizontal = 10.dp)) {
+                                val gap = appearance.bottomTabSpacingDp.dp.toPx()
+                                val slotWidth = (size.width - gap * (tabItems.size - 1)) / tabItems.size
+                                val inset = 4.dp.toPx()
+                                val heightInset = 7.dp.toPx()
+                                drawRoundRect(
+                                    color = indicatorColor,
+                                    topLeft = Offset(
+                                        x = selectedIndex * (slotWidth + gap) + inset,
+                                        y = heightInset
+                                    ),
+                                    size = androidx.compose.ui.geometry.Size(
+                                        width = (slotWidth - inset * 2).coerceAtLeast(0f),
+                                        height = (size.height - heightInset * 2).coerceAtLeast(0f)
+                                    ),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                                        x = size.height / 2,
+                                        y = size.height / 2
                                     )
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(
+                                    appearance.bottomTabSpacingDp.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                tabItems.forEachIndexed { index, (title, icon) ->
+                                    val selected = tab == index || (index == 0 && tab == 8)
+                                    Box(
+                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                            .clickable { selectTab(index) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            contentDescription = title,
+                                            tint = if (selected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onBackground
+                                            },
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+                } else {
+                    val selectedIndex = if (tab == 8) 0 else tab.coerceIn(0, tabItems.lastIndex)
+                    val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(start = 10.dp)
+                    ) {
+                        FrostedBackdrop(
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(
+                                    56.dp * tabItems.size +
+                                        appearance.bottomTabSpacingDp.dp * (tabItems.size - 1) +
+                                        14.dp
+                                ),
+                            tint = MaterialTheme.colorScheme.background,
+                            enabled = appearance.glassEffectEnabled,
+                            shape = RoundedCornerShape(percent = 50),
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp,
+                            tintAlpha = appearance.glassBackgroundAlpha
+                        ) {
+                            Canvas(Modifier.matchParentSize().padding(vertical = 7.dp)) {
+                                val gap = appearance.bottomTabSpacingDp.dp.toPx()
+                                val slotHeight =
+                                    (size.height - gap * (tabItems.size - 1)) / tabItems.size
+                                val inset = 4.dp.toPx()
+                                val widthInset = 7.dp.toPx()
+                                drawRoundRect(
+                                    color = indicatorColor,
+                                    topLeft = Offset(
+                                        x = widthInset,
+                                        y = selectedIndex * (slotHeight + gap) + inset
+                                    ),
+                                    size = androidx.compose.ui.geometry.Size(
+                                        width = (size.width - widthInset * 2).coerceAtLeast(0f),
+                                        height = (slotHeight - inset * 2).coerceAtLeast(0f)
+                                    ),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                                        x = size.width / 2,
+                                        y = size.width / 2
+                                    )
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(
+                                    appearance.bottomTabSpacingDp.dp
+                                ),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                tabItems.forEachIndexed { index, (title, icon) ->
+                                    val selected = tab == index || (index == 0 && tab == 8)
+                                    Box(
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                            .clickable { selectTab(index) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            contentDescription = title,
+                                            tint = if (selected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onBackground
+                                            },
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(top = 12.dp, end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        LandscapeGlassButton(
+                            appearance = appearance,
+                            backdrop = glassBackdropState,
+                            icon = Icons.Default.Menu,
+                            contentDescription = "Mở menu",
+                            onClick = { scope.launch { drawerState.open() } }
+                        )
+                        LandscapeGlassButton(
+                            appearance = appearance,
+                            backdrop = glassBackdropState,
+                            icon = Icons.Default.Search,
+                            contentDescription = "Tìm sản phẩm",
+                            onLongPress = {
+                                if (tab == 0 || tab == 8) {
+                                    filterDialogVisible = true
+                                } else {
+                                    tab = 6
+                                    productFilter = ProductFilter.ALL
+                                    recentOnly = false
+                                }
+                            },
+                            onClick = {
+                                tab = 6
+                                productFilter = ProductFilter.ALL
+                                recentOnly = false
+                            }
+                        )
+                        LandscapeGlassButton(
+                            appearance = appearance,
+                            backdrop = glassBackdropState,
+                            icon = Icons.Default.Notifications,
+                            contentDescription = "Thông báo và báo cáo",
+                            badgeCount = unreadLowStockIds.size,
+                            onClick = { tab = 5 }
+                        )
                     }
                 }
             }
@@ -2405,7 +2551,7 @@ private fun Dashboard(products: List<Product>, orders: List<SalesOrder>) {
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
-        contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+        contentPadding = PaddingValues(bottom = bottomClearance()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Text("Tổng quan", style = MaterialTheme.typography.headlineMedium) }
@@ -2453,7 +2599,7 @@ private fun WarehouseManagerScreen(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
-        contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+        contentPadding = PaddingValues(bottom = bottomClearance()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
@@ -2788,7 +2934,7 @@ private fun ReceiveQrScreen(
                 Text("  Quản lý mã QR")
             }
         }
-        Spacer(Modifier.height(BOTTOM_BAR_CLEARANCE))
+        Spacer(Modifier.height(bottomClearance()))
     }
     fullscreenImagePath?.let { imagePath ->
         Dialog(
@@ -3093,7 +3239,7 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
     }
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-        contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+        contentPadding = PaddingValues(bottom = bottomClearance()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
@@ -3207,22 +3353,73 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
     }
 }
 
-private fun stockMovementTitle(type: String): String = when (type) {
-    "OPENING" -> "Tồn đầu kỳ"
-    "RECEIVE" -> "Nhập hàng"
-    "RESTORE" -> "Khôi phục tồn"
-    "SALE" -> "Bán hàng"
-    "CANCEL_SALE" -> "Hủy đơn, hoàn kho"
-    "HIDE_PRODUCT" -> "Ẩn toàn bộ tồn kho"
-    "PARTIAL_HIDE" -> "Ẩn một phần tồn kho"
-    "ARCHIVE_STOCK" -> "Ẩn tồn kho"
-    "RESTORE_PRODUCT" -> "Khôi phục sản phẩm"
-    "RESTORE_ARCHIVE" -> "Khôi phục tồn kho đã ẩn"
-    "UNHIDE_STOCK" -> "Khôi phục tồn kho đã ẩn"
-    "DELETE_PRODUCT" -> "Đã xóa sản phẩm"
-    "DELETE_STOCK" -> "Xóa tồn kho"
-    else -> type
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LandscapeGlassButton(
+    appearance: AppAppearance,
+    backdrop: BackdropGlassState,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    badgeCount: Int = 0,
+    onLongPress: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(56.dp)
+            .clip(CircleShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongPress ?: onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        FrostedBackdrop(
+            modifier = Modifier.fillMaxSize(),
+            tint = MaterialTheme.colorScheme.background,
+            enabled = appearance.glassEffectEnabled,
+            shape = CircleShape,
+            backdrop = backdrop,
+            blurRadius = appearance.glassBlurDp.dp,
+            tintAlpha = appearance.glassBackgroundAlpha
+        ) {
+            BadgedBox(
+                badge = {
+                    if (badgeCount > 0) {
+                        Badge { Text(badgeCount.toString()) }
+                    }
+                }
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = contentDescription,
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
 }
+
+private fun stockMovementTitle(type: String): String =
+    if (type.startsWith(MovementSync.MOVEMENT_PREFIX)) {
+        stockMovementTitle(type.removePrefix(MovementSync.MOVEMENT_PREFIX)) + " (đồng bộ)"
+    } else when (type) {
+        "OPENING" -> "Tồn đầu kỳ"
+        "RECEIVE" -> "Nhập hàng"
+        "RESTORE" -> "Khôi phục tồn"
+        "SALE" -> "Bán hàng"
+        "CANCEL_SALE" -> "Hủy đơn, hoàn kho"
+        "HIDE_PRODUCT" -> "Ẩn toàn bộ tồn kho"
+        "PARTIAL_HIDE" -> "Ẩn một phần tồn kho"
+        "ARCHIVE_STOCK" -> "Ẩn tồn kho"
+        "RESTORE_PRODUCT" -> "Khôi phục sản phẩm"
+        "RESTORE_ARCHIVE" -> "Khôi phục tồn kho đã ẩn"
+        "UNHIDE_STOCK" -> "Khôi phục tồn kho đã ẩn"
+        "DELETE_PRODUCT" -> "Đã xóa sản phẩm"
+        "DELETE_STOCK" -> "Xóa tồn kho"
+        else -> type
+    }
 
 @Composable
 private fun Metric(title: String, value: String, modifier: Modifier = Modifier) {
@@ -3281,7 +3478,7 @@ private fun SearchScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+                contentPadding = PaddingValues(bottom = bottomClearance()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(sorted, key = { it.id }) { product ->
@@ -3628,6 +3825,8 @@ private fun Inventory(
     onArchivedSelectionChange: (Set<String>) -> Unit = {},
     onDeleteArchivedProduct: (String) -> Unit = {}
 ) {
+    val isLandscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var receivingBranch by remember { mutableStateOf<UnitBranch?>(null) }
     var editingPriceBranch by remember { mutableStateOf<UnitBranch?>(null) }
     var addingUnitProduct by remember { mutableStateOf<Product?>(null) }
@@ -3644,7 +3843,14 @@ private fun Inventory(
         onRefresh = onRefresh,
         modifier = Modifier.fillMaxSize()
     ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Column(
+        Modifier.fillMaxSize().padding(
+            start = if (isLandscape) 84.dp else 12.dp,
+            end = if (isLandscape) 84.dp else 12.dp,
+            top = if (isLandscape) 4.dp else 6.dp,
+            bottom = 6.dp
+        )
+    ) {
         val source = when (productFilter) {
             ProductFilter.ARCHIVED -> archivedProducts
             ProductFilter.LOW_STOCK -> products
@@ -3725,10 +3931,12 @@ private fun Inventory(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = GridCells.Fixed(if (isLandscape) 3 else 2),
                 state = gridState,
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 10.dp + BOTTOM_BAR_CLEARANCE),
+                contentPadding = PaddingValues(
+                    bottom = if (isLandscape) 16.dp else 10.dp + BOTTOM_BAR_CLEARANCE
+                ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -4655,7 +4863,7 @@ private fun SaleForm(products: List<Product>, vm: KhoViewModel, modifier: Modifi
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+        contentPadding = PaddingValues(bottom = bottomClearance()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (branches.isEmpty()) {
@@ -4851,7 +5059,7 @@ private fun OrdersScreen(orders: List<SalesOrder>, vm: KhoViewModel) {
     } else {
         LazyColumn(
             Modifier.fillMaxSize().padding(16.dp),
-            contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+            contentPadding = PaddingValues(bottom = bottomClearance()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(orders, key = { it.id }) { order ->
@@ -4977,7 +5185,7 @@ private fun Reports(
     }
     LazyColumn(
         Modifier.fillMaxSize().padding(16.dp),
-        contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+        contentPadding = PaddingValues(bottom = bottomClearance()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item { Text("Thông báo & báo cáo", style = MaterialTheme.typography.headlineMedium) }
@@ -5470,6 +5678,8 @@ private fun SettingsScreen(
     onAppearanceChange: (AppAppearance) -> Unit,
     onBackupMessage: (String) -> Unit,
     onImport: (List<InventoryImportDecision>) -> Unit,
+    onExportSyncFile: (Uri) -> Unit,
+    onImportSyncFile: (Uri) -> Unit,
     onDeleteAllProducts: () -> Unit
 ) {
     val context = LocalContext.current
@@ -5539,6 +5749,16 @@ private fun SettingsScreen(
             }
         }
     }
+    val syncExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(MovementSync.MIME_TYPE)
+    ) { uri ->
+        if (uri != null) onExportSyncFile(uri)
+    }
+    val syncImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportSyncFile(uri)
+    }
     val accountPhotoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -5599,7 +5819,7 @@ private fun SettingsScreen(
         val wideLayout = maxWidth >= 700.dp
         LazyColumn(
             Modifier.align(Alignment.TopCenter).widthIn(max = 1120.dp).fillMaxSize().padding(16.dp),
-            contentPadding = PaddingValues(bottom = BOTTOM_BAR_CLEARANCE),
+            contentPadding = PaddingValues(bottom = bottomClearance()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
         item {
@@ -6175,6 +6395,43 @@ private fun SettingsScreen(
                         pendingImport = null
                     }
                 )
+            }
+        }
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Sync, contentDescription = null)
+                    Text("  Đồng bộ thay đổi 30 ngày", style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    "Tệp JSON chứa các lần nhập/xuất kho trong 1 tháng gần nhất. " +
+                        "Khi nhập, thay đổi từ máy kia được cộng/trừ tiếp vào tồn và lịch sử tại đây; " +
+                        "mỗi thay đổi chỉ áp dụng một lần. Sau đó xuất tệp ngược lại để máy kia nhập."
+                )
+                Button(
+                    onClick = { syncExportLauncher.launch("QL-kho-dong-bo-30-ngay.json") },
+                    enabled = !working,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null)
+                    Text("  Xuất file đồng bộ")
+                }
+                OutlinedButton(
+                    onClick = {
+                        syncImportLauncher.launch(
+                            arrayOf(
+                                MovementSync.MIME_TYPE,
+                                "application/octet-stream",
+                                "*/*"
+                            )
+                        )
+                    },
+                    enabled = !working,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null)
+                    Text("  Nhập file đồng bộ")
+                }
             }
         }
         item {
