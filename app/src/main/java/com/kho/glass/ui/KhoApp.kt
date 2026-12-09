@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -171,6 +172,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -533,6 +538,7 @@ fun KhoApp(
     var selectedSearchProduct by remember { mutableStateOf<Product?>(null) }
     var productEditTarget by remember { mutableStateOf<Product?>(null) }
     var scrollToInventoryProductId by remember { mutableStateOf<String?>(null) }
+    var highlightedInventoryProductId by remember { mutableStateOf<String?>(null) }
     var pendingProductImageUri by remember { mutableStateOf<Uri?>(null) }
     var showSharedImageDialog by remember { mutableStateOf(false) }
     var sharedProductQuery by remember { mutableStateOf("") }
@@ -1223,6 +1229,18 @@ fun KhoApp(
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize()
+                    .pointerInput(highlightedInventoryProductId) {
+                        if (highlightedInventoryProductId == null) return@pointerInput
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                    highlightedInventoryProductId = null
+                                    break
+                                }
+                            }
+                        }
+                    }
                     .pointerInput(tab) {
                         val edgeSize = 32.dp.toPx()
                         val touchSlop = viewConfiguration.touchSlop
@@ -1291,6 +1309,7 @@ fun KhoApp(
                         onRefresh = ::refreshInventory,
                         scrollToProductId = scrollToInventoryProductId,
                         onProductScrolled = { scrollToInventoryProductId = null },
+                        highlightProductId = highlightedInventoryProductId,
                         archivedSelectionMode = archivedSelectionMode,
                         selectedArchivedProductIds = selectedArchivedProductIds,
                         onArchiveSelectionModeChange = { archivedSelectionMode = it },
@@ -2385,6 +2404,7 @@ fun KhoApp(
                     recentOnly = false
                     unitFilter = StockUnitFilter.ALL
                     scrollToInventoryProductId = product.id
+                    highlightedInventoryProductId = product.id
                     tab = 0
                 },
                 onHide = {
@@ -3916,13 +3936,13 @@ private fun ProductQuickDetailsDialog(
                         ) {
                             Text(branch.name, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Tồn ${quantity(branch.stock, branch.unitType)}",
+                                "Tồn ${quantity(branch.stock, branch.unitType)} ${branch.name}",
                                 color = stockStatusColor(branch)
                                     .takeUnless { it == Color.Unspecified }
                                     ?: MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                "Giá bán ${money(branch.sellPrice)}",
+                                "Giá bán ${money(branch.sellPrice)} / ${branch.name}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -4114,6 +4134,7 @@ private fun Inventory(
     onRefresh: () -> Unit,
     scrollToProductId: String? = null,
     onProductScrolled: () -> Unit = {},
+    highlightProductId: String? = null,
     archivedSelectionMode: Boolean = false,
     selectedArchivedProductIds: Set<String> = emptySet(),
     onArchiveSelectionModeChange: (Boolean) -> Unit = {},
@@ -4242,6 +4263,7 @@ private fun Inventory(
                         archived = productFilter == ProductFilter.ARCHIVED,
                         selectionMode = archivedSelectionMode,
                         selected = product.id in selectedArchivedProductIds,
+                        highlighted = product.id == highlightProductId,
                         onToggleSelection = {
                             onArchiveSelectionModeChange(true)
                             onArchivedSelectionChange(
@@ -4496,12 +4518,36 @@ private fun PartialHideDialog(
 }
 
 @Composable
+private fun highlightCardBorderColor(light: Boolean): Color {
+    // Pulses between alternating tones until the user taps anywhere. In light
+    // mode the white phase is replaced by a soft dark tone so it stays visible
+    // on the near-white card.
+    val transition = rememberInfiniteTransition(label = "product-highlight")
+    val color by transition.animateColor(
+        initialValue = if (light) {
+            Color(0xFF101820).copy(alpha = 0.16f)
+        } else {
+            Color.White
+        },
+        targetValue = if (light) {
+            Color(0xFF101820).copy(alpha = 0.6f)
+        } else {
+            Color.Black
+        },
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "product-highlight-color"
+    )
+    return color
+}
+
+@Composable
 private fun ProductGridCard(
     product: Product,
     expanded: Boolean,
     archived: Boolean,
     selectionMode: Boolean,
     selected: Boolean,
+    highlighted: Boolean = false,
     onToggleSelection: () -> Unit,
     onLongPress: () -> Unit,
     onExpand: () -> Unit,
@@ -4518,16 +4564,23 @@ private fun ProductGridCard(
     val primaryBranch = product.branches.firstOrNull()
     val surface = MaterialTheme.colorScheme.surface
     // A hairline translucent border keeps the cards separated from the page
-    // gradient without looking outlined in either theme.
-    val cardBorder = if (surface.luminance() > 0.5f) {
-        Color.White.copy(alpha = 0.9f)
+    // gradient without looking outlined in either theme. Light cards use a soft
+    // dark rim because a white line disappears on the near-white surface.
+    val lightCards = surface.luminance() > 0.5f
+    val cardBorder = if (lightCards) {
+        Color(0xFF101820).copy(alpha = 0.16f)
     } else {
         Color.White.copy(alpha = 0.26f)
     }
+    val cardBorderColor = if (highlighted) highlightCardBorderColor(lightCards) else cardBorder
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, cardBorder, RoundedCornerShape(18.dp)),
+            .border(
+                if (highlighted) 3.dp else 1.dp,
+                cardBorderColor,
+                RoundedCornerShape(18.dp)
+            ),
         shape = RoundedCornerShape(18.dp),
         colors = androidx.compose.material3.CardDefaults.cardColors(
             containerColor = surface.copy(alpha = 0.72f)
@@ -6137,8 +6190,7 @@ private fun SettingsScreen(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wideLayout = maxWidth >= 700.dp
+    Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.align(Alignment.TopCenter).widthIn(max = 1120.dp).fillMaxSize().padding(16.dp),
             contentPadding = PaddingValues(bottom = bottomClearance()),
@@ -6193,36 +6245,6 @@ private fun SettingsScreen(
                     }
                 }
             }
-            if (wideLayout && !localOnly) {
-                GlassCard(Modifier.weight(1f)) {
-                    Text("Đồng bộ kho", style = MaterialTheme.typography.titleMedium)
-                    if (syncError == null) {
-                        Text("Đang chờ hoặc đã đồng bộ khi có mạng.")
-                    } else {
-                        Text(
-                            "Chưa đồng bộ được: $syncError",
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        TextButton(onClick = onRetrySync) { Text("Thử lại") }
-                    }
-                }
-            }
-            }
-        }
-        if (!localOnly && !wideLayout) {
-            item {
-                GlassCard(Modifier.fillMaxWidth()) {
-                    Text("Đồng bộ kho", style = MaterialTheme.typography.titleMedium)
-                    if (syncError == null) {
-                        Text("Đang chờ hoặc đã đồng bộ khi có mạng.")
-                    } else {
-                        Text(
-                            "Chưa đồng bộ được: $syncError",
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        TextButton(onClick = onRetrySync) { Text("Thử lại") }
-                    }
-                }
             }
         }
         item { Text("Cài đặt ứng dụng", style = MaterialTheme.typography.headlineSmall) }
