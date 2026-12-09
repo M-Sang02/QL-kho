@@ -16,6 +16,8 @@ import com.kho.glass.data.LocalStore
 import com.kho.glass.data.ArchivedProductCleanupWorker
 import com.kho.glass.data.MovementSync
 import com.kho.glass.data.PocketBaseWarehouseSync
+import com.kho.glass.data.SyncApplyResult
+import com.kho.glass.data.SyncImportRequest
 import com.kho.glass.data.InventoryImportDecision
 import com.kho.glass.data.Product
 import com.kho.glass.data.SaleLineInput
@@ -146,6 +148,7 @@ class KhoViewModel(
     var saleCustomer by mutableStateOf("")
     var salePayment by mutableStateOf("")
     var message by mutableStateOf<String?>(null)
+    var syncImportRequest by mutableStateOf<SyncImportRequest?>(null)
     val saleLines = mutableStateListOf<SaleDraftLine>()
 
     fun saveProduct(
@@ -288,18 +291,41 @@ class KhoViewModel(
     }
 
     fun importSyncFile(uri: Uri) = performAction {
-        val result = withContext(Dispatchers.IO) {
-            val entries = MovementSync.read(getApplication<Application>(), uri)
-            store.applySyncedMovements(entries)
+        val (entries, missing) = withContext(Dispatchers.IO) {
+            val parsed = MovementSync.read(getApplication<Application>(), uri)
+            parsed to store.missingSyncUnits(parsed)
         }
-        message = buildString {
-            append("Đã áp dụng ${result.applied} thay đổi đồng bộ")
-            if (result.skipped > 0) append(", bỏ qua ${result.skipped}")
-            if (result.unmatched > 0) {
-                append(", không khớp ${result.unmatched} thay đổi (thiếu sản phẩm/đơn vị)")
+        if (missing.isEmpty()) {
+            val result = withContext(Dispatchers.IO) {
+                store.applySyncedMovements(entries)
             }
-            append(".")
+            message = syncResultMessage(result)
+        } else {
+            syncImportRequest = SyncImportRequest(entries = entries, missingUnits = missing)
         }
+    }
+
+    fun confirmSyncImport() = performAction {
+        val request = syncImportRequest ?: return@performAction
+        syncImportRequest = null
+        val result = withContext(Dispatchers.IO) {
+            store.applySyncedMovements(request.entries, createMissingUnits = true)
+        }
+        message = syncResultMessage(result)
+    }
+
+    fun dismissSyncImport() {
+        syncImportRequest = null
+        message = "Đã bỏ qua nhập tệp đồng bộ."
+    }
+
+    private fun syncResultMessage(result: SyncApplyResult): String = buildString {
+        append("Đã áp dụng ${result.applied} thay đổi đồng bộ")
+        if (result.skipped > 0) append(", bỏ qua ${result.skipped}")
+        if (result.unmatched > 0) {
+            append(", không khớp ${result.unmatched} thay đổi (thiếu sản phẩm/đơn vị)")
+        }
+        append(".")
     }
 
     fun receiveStock(branchId: String, quantity: String, unitCost: String) = performAction {

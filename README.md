@@ -93,3 +93,5 @@ Chọn ảnh dùng thư viện ảnh riêng trong ứng dụng, hỗ trợ các 
 Phiên PocketBase được lưu riêng trên thiết bị; khi mất mạng, dữ liệu kho tiếp tục đọc/ghi trong Room và sẽ đồng bộ khi kết nối lại. Nút tài khoản ở đầu menu mở bảng tài khoản để đăng nhập, đổi tài khoản hoặc đăng xuất. Khi đăng nhập tài khoản chưa có kho cục bộ, ứng dụng hỏi dùng kho hiện có trên thiết bị hay tạo kho mới. Nếu chưa đăng nhập, ứng dụng mở kho ngoại tuyến; chạm tài khoản để đăng nhập khi cần. Danh sách `task` dùng cùng tài khoản và các hàm repository đọc/thêm/sửa bản ghi giữa các thiết bị.
 
 Web, duyệt nhập của nhân viên, trả hàng, chỉnh sửa đơn đã hoàn tất, báo cáo nâng cao và thu hồi thành viên riêng lẻ chưa có.
+
+Tệp đồng bộ 30 ngày cũng mở được từ menu chính qua mục **Đồng bộ qua tệp**; hộp thoại cho chọn **Xuất tệp** hoặc **Nhập tệp**. Khi nhập mà tệp chứa sản phẩm/đơn vị chưa có trong danh sách, ứng dụng hỏi tạo mới trước; nếu đồng ý, sản phẩm và đơn vị được tạo với tồn mở đầu suy ra từ chuỗi biến động (đủ để không âm ở mọi thời điểm), rồi các thay đổi được áp dụng lên đó. Mục ZIP và tệp đồng bộ trong Cài đặt vẫn giữ nguyên.

@@ -24,6 +24,17 @@ data class SyncApplyResult(
     val unmatched: Int = 0
 )
 
+data class SyncMissingUnit(
+    val productName: String,
+    val unitName: String,
+    val unitType: String
+)
+
+data class SyncImportRequest(
+    val entries: List<SyncedMovement>,
+    val missingUnits: List<SyncMissingUnit>
+)
+
 object MovementSync {
     const val MIME_TYPE = "application/json"
     const val MOVEMENT_PREFIX = "SYNC_"

@@ -1541,8 +1541,53 @@ class LocalStore(
         }
     }
 
+    private fun syncUnitKey(productName: String, unitName: String): String =
+        productName.trim().lowercase() + "\u0000" + unitName.trim().lowercase()
+
+    suspend fun missingSyncUnits(
+        entries: List<SyncedMovement>,
+        now: Long = System.currentTimeMillis()
+    ): List<SyncMissingUnit> {
+        val cutoff = now - MovementSync.WINDOW_MILLIS
+        return database.withTransaction {
+            val dao = database.dao()
+            val productsByName = LinkedHashMap<String, ProductRecord>()
+            dao.getAllProducts()
+                .filter { !it.permanentlyDeleted }
+                .forEach { product -> productsByName.putIfAbsent(product.name.trim().lowercase(), product) }
+            val branchesByProduct = dao.getAllBranches().groupBy { it.productId }
+            val seen = mutableSetOf<String>()
+            entries.asSequence()
+                .filter {
+                    it.happenedAt >= cutoff &&
+                        it.quantityDelta.isFinite() &&
+                        it.quantityDelta != 0.0 &&
+                        it.type in MovementSync.SYNCABLE_TYPES
+                }
+                .mapNotNull { entry ->
+                    if (!seen.add(syncUnitKey(entry.productName, entry.unitName))) {
+                        return@mapNotNull null
+                    }
+                    val product = productsByName[entry.productName.trim().lowercase()]
+                    val unitExists = product != null && branchesByProduct[product.id]
+                        ?.any { it.name.equals(entry.unitName.trim(), ignoreCase = true) } == true
+                    if (unitExists) {
+                        null
+                    } else {
+                        SyncMissingUnit(
+                            productName = entry.productName.trim(),
+                            unitName = entry.unitName.trim(),
+                            unitType = entry.unitType
+                        )
+                    }
+                }
+                .toList()
+        }
+    }
+
     suspend fun applySyncedMovements(
         entries: List<SyncedMovement>,
+        createMissingUnits: Boolean = false,
         now: Long = System.currentTimeMillis()
     ): SyncApplyResult = database.withTransaction {
         val cutoff = now - MovementSync.WINDOW_MILLIS
@@ -1551,22 +1596,89 @@ class LocalStore(
         dao.getAllProducts()
             .filter { !it.permanentlyDeleted }
             .forEach { product -> productsByName.putIfAbsent(product.name.trim().lowercase(), product) }
-        val branchesByProduct = dao.getAllBranches().groupBy { it.productId }
+        val branchesByProduct = dao.getAllBranches().groupBy { it.productId }.toMutableMap()
         val existingIds = dao.getAllMovements().mapTo(HashSet()) { it.id }
+        val relevant = entries
+            .filter {
+                it.happenedAt >= cutoff &&
+                    it.quantityDelta.isFinite() &&
+                    it.quantityDelta != 0.0 &&
+                    it.type in MovementSync.SYNCABLE_TYPES
+            }
+            .sortedBy { it.happenedAt }
+        if (createMissingUnits && relevant.isNotEmpty()) {
+            relevant.groupBy { syncUnitKey(it.productName, it.unitName) }
+                .forEach { (_, changes) ->
+                    val first = changes.first()
+                    val productKey = first.productName.trim().lowercase()
+                    val product = productsByName[productKey] ?: run {
+                        val created = ProductRecord(
+                            id = UUID.randomUUID().toString(),
+                            name = first.productName.trim(),
+                            createdAt = first.happenedAt
+                        )
+                        dao.insertProduct(created)
+                        productsByName[productKey] = created
+                        created
+                    }
+                    val unitExists = branchesByProduct[product.id]
+                        ?.any { it.name.equals(first.unitName.trim(), ignoreCase = true) } == true
+                    if (unitExists) return@forEach
+                    var running = 0.0
+                    var lowest = 0.0
+                    changes.forEach { change ->
+                        running += change.quantityDelta
+                        lowest = minOf(lowest, running)
+                    }
+                    val opening = (-lowest).coerceAtLeast(0.0)
+                    val unitType = UnitType.valueOf(first.unitType)
+                    val branch = UnitBranchRecord(
+                        id = UUID.randomUUID().toString(),
+                        productId = product.id,
+                        name = first.unitName.trim(),
+                        unitType = unitType.name,
+                        stock = opening,
+                        buyPrice = 0L,
+                        sellPrice = 0L,
+                        lowStockThreshold = if (unitType == UnitType.WEIGHT) 10.0 else 2.0
+                    )
+                    dao.insertBranch(branch)
+                    if (opening > 0.0) {
+                        val batchId = UUID.randomUUID().toString()
+                        dao.insertBatch(
+                            StockBatchRecord(
+                                id = batchId,
+                                branchId = branch.id,
+                                receivedAt = first.happenedAt - 1L,
+                                quantityReceived = opening,
+                                quantityRemaining = opening,
+                                unitCost = 0L,
+                                approvalStatus = "APPROVED"
+                            )
+                        )
+                        dao.insertMovement(
+                            StockMovementRecord(
+                                id = MovementSync.MOVEMENT_PREFIX + UUID.randomUUID().toString(),
+                                branchId = branch.id,
+                                type = MovementSync.MOVEMENT_PREFIX + "RESTORE",
+                                quantityDelta = opening,
+                                happenedAt = first.happenedAt - 1L,
+                                referenceId = batchId,
+                                syncStatus = "PENDING"
+                            )
+                        )
+                    }
+                    branchesByProduct[product.id] =
+                        (branchesByProduct[product.id] ?: emptyList()) + branch
+                }
+        }
         var applied = 0
         var skipped = 0
         var unmatched = 0
-        entries.sortedBy { it.happenedAt }.forEach { entry ->
+        relevant.forEach { entry ->
             val localId = MovementSync.MOVEMENT_PREFIX + entry.id
             val delta = entry.quantityDelta
-            if (
-                entry.happenedAt < cutoff ||
-                !delta.isFinite() ||
-                delta == 0.0 ||
-                entry.type !in MovementSync.SYNCABLE_TYPES ||
-                localId in existingIds ||
-                entry.id in existingIds
-            ) {
+            if (localId in existingIds || entry.id in existingIds) {
                 skipped++
                 return@forEach
             }

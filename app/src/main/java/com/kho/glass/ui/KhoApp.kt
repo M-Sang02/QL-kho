@@ -440,6 +440,7 @@ fun KhoApp(
     }
     var confirmBulkArchiveDelete by remember { mutableStateOf(false) }
     var pendingArchiveDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showSyncChooser by remember { mutableStateOf(false) }
     var sortField by remember(preferences, selectedWarehouseId) {
         mutableStateOf(
             SortField.entries.firstOrNull {
@@ -632,6 +633,16 @@ fun KhoApp(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+    val menuSyncExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(MovementSync.MIME_TYPE)
+    ) { uri ->
+        if (uri != null) vm.exportSyncFile(uri)
+    }
+    val menuSyncImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.importSyncFile(uri)
+    }
 
     fun openProductFilter(filter: ProductFilter) {
         productFilter = filter
@@ -933,6 +944,15 @@ fun KhoApp(
                             icon = { Icon(Icons.Default.QrCode2, null) },
                             onClick = {
                                 tab = 9
+                                scope.launch { drawerState.close() }
+                            }
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Đồng bộ qua tệp") },
+                            selected = false,
+                            icon = { Icon(Icons.Default.Sync, null) },
+                            onClick = {
+                                showSyncChooser = true
                                 scope.launch { drawerState.close() }
                             }
                         )
@@ -1985,6 +2005,91 @@ fun KhoApp(
                 dismissButton = {
                     TextButton(onClick = { confirmBulkArchiveDelete = false }) {
                         Text("Hủy")
+                    }
+                }
+            )
+        }
+
+        if (showSyncChooser) {
+            GlassAlertDialog(
+                onDismissRequest = { showSyncChooser = false },
+                title = { DialogTitleWithClose("Đồng bộ qua tệp") { showSyncChooser = false } },
+                text = {
+                    Text(
+                        "Tệp đồng bộ chứa các thay đổi kho trong 30 ngày gần nhất. " +
+                            "Xuất tệp ở máy này rồi nhập ở máy kia (và ngược lại) để cộng dồn thay đổi."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showSyncChooser = false
+                        menuSyncExportLauncher.launch("QL-kho-dong-bo-30-ngay.json")
+                    }) {
+                        Icon(Icons.Default.Download, contentDescription = null)
+                        Text(" Xuất tệp")
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            showSyncChooser = false
+                            menuSyncImportLauncher.launch(
+                                arrayOf(
+                                    MovementSync.MIME_TYPE,
+                                    "application/octet-stream",
+                                    "*/*"
+                                )
+                            )
+                        }) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null)
+                            Text(" Nhập tệp")
+                        }
+                        TextButton(onClick = { showSyncChooser = false }) {
+                            Text("Đóng")
+                        }
+                    }
+                }
+            )
+        }
+
+        val syncRequest = vm.syncImportRequest
+        if (syncRequest != null) {
+            val missing = syncRequest.missingUnits
+            GlassAlertDialog(
+                onDismissRequest = { vm.dismissSyncImport() },
+                title = {
+                    DialogTitleWithClose("Có sản phẩm/đơn vị chưa có?") {
+                        vm.dismissSyncImport()
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Tệp đồng bộ có ${missing.size} sản phẩm/đơn vị chưa có trong danh sách. " +
+                                "Tạo mới rồi áp dụng số lượng tương ứng?"
+                        )
+                        missing.take(8).forEach { unit ->
+                            Text(
+                                "• ${unit.productName} · ${unit.unitName}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (missing.size > 8) {
+                            Text(
+                                "… và ${missing.size - 8} mục khác",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { vm.confirmSyncImport() }) {
+                        Text("Tạo & áp dụng")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.dismissSyncImport() }) {
+                        Text("Không nhập")
                     }
                 }
             )
