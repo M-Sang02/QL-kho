@@ -130,6 +130,7 @@ internal fun FrostedBackdrop(
     shape: Shape = RoundedCornerShape(24.dp),
     backdrop: BackdropGlassState? = null,
     blurRadius: Dp = 18.dp,
+    tintAlpha: Float = 0.32f,
     content: @Composable BoxScope.() -> Unit
 ) {
     var position by remember { mutableStateOf(Offset.Zero) }
@@ -180,7 +181,7 @@ internal fun FrostedBackdrop(
         }
         Box(
             Modifier.matchParentSize().background(
-                tint.copy(alpha = if (blurEnabled) 0.32f else if (enabled) 0.94f else 1f)
+                tint.copy(alpha = if (blurEnabled) tintAlpha else if (enabled) 0.94f else 1f)
             )
         )
         content()

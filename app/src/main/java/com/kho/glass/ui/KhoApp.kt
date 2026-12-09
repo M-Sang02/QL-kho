@@ -355,7 +355,9 @@ fun KhoApp(
                 bottomTabSpacingDp = preferences.getFloat("bottom_tab_spacing_dp", 10f)
                     .coerceIn(0f, 24f),
                 glassEffectEnabled = preferences.getBoolean("glass_effect_enabled", false),
-                glassBlurDp = preferences.getFloat("glass_blur_dp", 18f).coerceIn(0f, 30f)
+                glassBlurDp = preferences.getFloat("glass_blur_dp", 18f).coerceIn(0f, 30f),
+                glassBackgroundAlpha = preferences.getFloat("glass_alpha", 0.32f)
+                    .coerceIn(0f, 1f)
             )
         )
     }
@@ -684,6 +686,7 @@ fun KhoApp(
             .putFloat("bottom_tab_spacing_dp", appearance.bottomTabSpacingDp)
             .putBoolean("glass_effect_enabled", appearance.glassEffectEnabled)
             .putFloat("glass_blur_dp", appearance.glassBlurDp)
+            .putFloat("glass_alpha", appearance.glassBackgroundAlpha)
             .apply()
     }
 
@@ -841,7 +844,8 @@ fun KhoApp(
                         enabled = appearance.glassEffectEnabled,
                         shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
                         backdrop = glassBackdropState,
-                        blurRadius = appearance.glassBlurDp.dp
+                        blurRadius = appearance.glassBlurDp.dp,
+                        tintAlpha = appearance.glassBackgroundAlpha
                     ) {
                     Column(
                         Modifier
@@ -1501,16 +1505,26 @@ fun KhoApp(
                             0.dp, 0.dp, 0.dp, 0.dp
                         )
                     ) {
-                        Icon(
-                            if (archiveActions) Icons.Default.Edit else Icons.Default.Add,
-                            contentDescription = if (archiveActions) {
-                                "Xóa các sản phẩm đã chọn"
-                            } else {
-                                "Nhấn giữ 1 giây để di chuyển; chạm để thêm sản phẩm"
-                            },
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.align(Alignment.Center).size(28.dp)
-                        )
+                        FrostedBackdrop(
+                            modifier = Modifier.fillMaxSize(),
+                            tint = MaterialTheme.colorScheme.background,
+                            enabled = appearance.glassEffectEnabled,
+                            shape = CircleShape,
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp,
+                            tintAlpha = appearance.glassBackgroundAlpha
+                        ) {
+                            Icon(
+                                if (archiveActions) Icons.Default.Edit else Icons.Default.Add,
+                                contentDescription = if (archiveActions) {
+                                    "Xóa các sản phẩm đã chọn"
+                                } else {
+                                    "Nhấn giữ 1 giây để di chuyển; chạm để thêm sản phẩm"
+                                },
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.align(Alignment.Center).size(24.dp)
+                            )
+                        }
                     }
                     FloatingActionButton(
                         onClick = {
@@ -1597,16 +1611,26 @@ fun KhoApp(
                             0.dp, 0.dp, 0.dp, 0.dp
                         )
                     ) {
-                        Icon(
-                            if (archiveActions) Icons.Default.Restore else Icons.Default.QrCode2,
-                            contentDescription = if (archiveActions) {
-                                "Khôi phục các sản phẩm đã chọn"
-                            } else {
-                                "Nhấn giữ 1 giây để di chuyển; chạm để mở mã QR"
-                            },
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.align(Alignment.Center).size(28.dp)
-                        )
+                        FrostedBackdrop(
+                            modifier = Modifier.fillMaxSize(),
+                            tint = MaterialTheme.colorScheme.background,
+                            enabled = appearance.glassEffectEnabled,
+                            shape = CircleShape,
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp,
+                            tintAlpha = appearance.glassBackgroundAlpha
+                        ) {
+                            Icon(
+                                if (archiveActions) Icons.Default.Restore else Icons.Default.QrCode2,
+                                contentDescription = if (archiveActions) {
+                                    "Khôi phục các sản phẩm đã chọn"
+                                } else {
+                                    "Nhấn giữ 1 giây để di chuyển; chạm để mở mã QR"
+                                },
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.align(Alignment.Center).size(24.dp)
+                            )
+                        }
                     }
                 } else if (tab == 6) {
                     val fabSize = 56.dp
@@ -1684,17 +1708,27 @@ fun KhoApp(
                                     }
                                 }
                         ) {
-                            Icon(
-                                Icons.Default.FilterList,
-                                contentDescription = "Nhấn giữ 1 giây để di chuyển; chạm để lọc",
-                                modifier = Modifier.align(Alignment.Center).size(28.dp),
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
+                            FrostedBackdrop(
+                                modifier = Modifier.fillMaxSize(),
+                                tint = MaterialTheme.colorScheme.background,
+                                enabled = appearance.glassEffectEnabled,
+                                shape = CircleShape,
+                                backdrop = glassBackdropState,
+                                blurRadius = appearance.glassBlurDp.dp,
+                                tintAlpha = appearance.glassBackgroundAlpha
+                            ) {
+                                Icon(
+                                    Icons.Default.FilterList,
+                                    contentDescription = "Nhấn giữ 1 giây để di chuyển; chạm để lọc",
+                                    modifier = Modifier.align(Alignment.Center).size(24.dp),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
                         }
                     }
                 }
-                // Thanh tab nổi: trong suốt, chỉ làm mờ nội dung phía sau nên
-                // vẫn tương tác được với danh sách bên dưới xung quanh nó.
+                // Thanh tab nổi dùng cùng nền kính với menu ngăn kéo và các nút
+                // nổi; nội dung phía sau vẫn thấy mờ và vẫn tương tác được.
                 val tabItems = listOf(
                     "Kho" to Icons.Default.Inventory2,
                     "Lịch sử" to Icons.Default.ReceiptLong,
@@ -1719,11 +1753,12 @@ fun KhoApp(
                             .fillMaxWidth()
                             .padding(horizontal = 24.dp, vertical = 8.dp)
                             .height(appearance.bottomTabHeightDp.dp),
-                        tint = Color.Transparent,
+                        tint = MaterialTheme.colorScheme.background,
                         enabled = appearance.glassEffectEnabled,
                         shape = RoundedCornerShape(percent = 50),
                         backdrop = glassBackdropState,
-                        blurRadius = appearance.glassBlurDp.dp
+                        blurRadius = appearance.glassBlurDp.dp,
+                        tintAlpha = appearance.glassBackgroundAlpha
                     ) {
                         val selectedIndex = if (tab == 8) 0 else tab.coerceIn(0, tabItems.lastIndex)
                         val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
@@ -5973,7 +6008,7 @@ private fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Hiệu ứng kính mờ", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Mặc định tắt. Bật để làm mờ nội dung phía sau thanh tab nổi và menu ngăn kéo trên Android 12 trở lên; máy cũ hơn dùng nền giả kính. Các nút QR/Thêm/Lọc chỉ là biểu tượng trong suốt, không có nền.",
+                                "Mặc định tắt. Bật để làm mờ nội dung phía sau thanh tab nổi, các nút QR/Thêm/Lọc và menu ngăn kéo trên Android 12 trở lên; máy cũ hơn dùng nền giả kính.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -6000,6 +6035,24 @@ private fun SettingsScreen(
                             },
                             valueRange = 0f..30f,
                             steps = 5
+                        )
+                        Text(
+                            "Độ trong suốt nền: " +
+                                "${((1f - appearance.glassBackgroundAlpha) * 100).toInt()} %",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Slider(
+                            value = (1f - appearance.glassBackgroundAlpha) * 100f,
+                            onValueChange = { percent ->
+                                onAppearanceChange(
+                                    appearance.copy(
+                                        glassBackgroundAlpha = (1f - percent / 100f)
+                                            .coerceIn(0f, 1f)
+                                    )
+                                )
+                            },
+                            valueRange = 0f..100f,
+                            steps = 19
                         )
                     }
                     Text("Màu giao diện", style = MaterialTheme.typography.titleSmall)
