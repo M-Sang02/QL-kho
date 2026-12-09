@@ -1,5 +1,6 @@
 package com.kho.glass.ui
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.ClipData
@@ -68,6 +69,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -75,6 +77,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -466,6 +472,8 @@ fun KhoApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val hostActivity = context as? Activity
+    var lastBackPressAt by remember { mutableStateOf(0L) }
     val inventoryGridState = rememberLazyGridState()
     var inventoryRefreshing by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) } // Kho, Lịch sử, Bán hàng, Tổng quan, Cài đặt, Báo cáo
@@ -716,6 +724,23 @@ fun KhoApp(
         productFilter = ProductFilter.ALL
         recentOnly = false
         refreshInventory()
+    }
+
+    BackHandler(
+        enabled = !drawerState.isOpen &&
+            tab == 0 &&
+            productFilter == ProductFilter.ALL &&
+            !recentOnly &&
+            inventoryGridState.firstVisibleItemIndex == 0 &&
+            inventoryGridState.firstVisibleItemScrollOffset == 0
+    ) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastBackPressAt <= 2_000L) {
+            hostActivity?.finish()
+        } else {
+            lastBackPressAt = now
+            vm.message = "Nhấn lần nữa để thoát ứng dụng."
+        }
     }
 
     LaunchedEffect(warehouses, userId) {
@@ -2174,21 +2199,18 @@ fun KhoApp(
                     }
                 },
                 dismissButton = {
-                    Row {
-                        TextButton(onClick = {
-                            showSyncChooser = false
-                            menuSyncImportLauncher.launch(
-                                arrayOf(
-                                    MovementSync.MIME_TYPE,
-                                    "application/octet-stream",
-                                    "*/*"
-                                )
+                    TextButton(onClick = {
+                        showSyncChooser = false
+                        menuSyncImportLauncher.launch(
+                            arrayOf(
+                                MovementSync.MIME_TYPE,
+                                "application/octet-stream",
+                                "*/*"
                             )
-                        }) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null)
-                            Text(" Nhập tệp")
-                        }
-                        TextButton(onClick = { showSyncChooser = false }) { Text("Đóng") }
+                        )
+                    }) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null)
+                        Text(" Nhập tệp")
                     }
                 }
             )
@@ -3584,7 +3606,7 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
-                            "${movement.branchName} · ${stockMovementTitle(movement.type)}",
+                            stockMovementTitle(movement.type),
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -3705,16 +3727,17 @@ private fun SearchScreen(
                     val stockText = product.branches
                         .filterFor(unitFilter)
                         .joinToString(" · ") { branch ->
-                            "${branch.name}: ${quantity(branch.stock, branch.unitType)}"
+                            quantity(branch.stock, branch.unitType)
                         }
                     val sellPriceText = product.branches
                         .filterFor(unitFilter)
                         .joinToString(" · ") { branch ->
-                            "${branch.name}: Bán ${money(branch.sellPrice)}"
+                            "Bán ${money(branch.sellPrice)}"
                         }
                     val stockColor = productStockColor(product, unitFilter)
                         .takeUnless { it == Color.Unspecified }
                         ?: MaterialTheme.colorScheme.onSurfaceVariant
+                    val priceColor = MaterialTheme.colorScheme.primary
                     GlassCard(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
@@ -3730,20 +3753,22 @@ private fun SearchScreen(
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(
                                     product.name,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleSmall,
                                     maxLines = 1
                                 )
                                 Text(
-                                    stockText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = stockColor,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    sellPriceText,
+                                    buildAnnotatedString {
+                                        withStyle(SpanStyle(color = stockColor)) {
+                                            append(stockText)
+                                        }
+                                        append(" · ")
+                                        withStyle(SpanStyle(color = priceColor)) {
+                                            append(sellPriceText)
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                             IconButton(onClick = { onProductEdit(product) }) {
@@ -5073,6 +5098,8 @@ private fun SaleForm(products: List<Product>, vm: KhoViewModel, modifier: Modifi
         product.branches.map { branch -> product to branch }
     }
     var productSearch by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     val selected = branches.firstOrNull { it.second.id == vm.selectedBranchId }
 
     LaunchedEffect(branches) {
@@ -5096,7 +5123,9 @@ private fun SaleForm(products: List<Product>, vm: KhoViewModel, modifier: Modifi
                         onValueChange = {
                             productSearch = it
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            searchFocused = it.isFocused
+                        },
                         label = { Text("Tìm sản phẩm") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
@@ -5117,13 +5146,21 @@ private fun SaleForm(products: List<Product>, vm: KhoViewModel, modifier: Modifi
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    val matchingBranches = branches.filter { (product, branch) ->
-                        productSearch.isNotBlank() &&
-                            (product.name.contains(productSearch, ignoreCase = true) ||
-                                branch.name.contains(productSearch, ignoreCase = true))
-                    }.take(10)
-                    if (productSearch.isNotBlank()) {
-                        if (matchingBranches.isEmpty()) {
+                    val suggestions = branches
+                        .filter { (product, branch) ->
+                            productSearch.isBlank() ||
+                                product.name.contains(productSearch, ignoreCase = true) ||
+                                branch.name.contains(productSearch, ignoreCase = true)
+                        }
+                        .sortedWith(
+                            compareBy<Pair<Product, UnitBranch>>(
+                                { it.first.name.lowercase() },
+                                { it.first.createdAt },
+                                { it.second.sellPrice }
+                            )
+                        )
+                    if (searchFocused || productSearch.isNotBlank()) {
+                        if (suggestions.isEmpty()) {
                             Text("Không tìm thấy sản phẩm.")
                         } else {
                             Column(
@@ -5131,7 +5168,7 @@ private fun SaleForm(products: List<Product>, vm: KhoViewModel, modifier: Modifi
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                matchingBranches.forEach { (product, branch) ->
+                                suggestions.forEach { (product, branch) ->
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         onClick = {
@@ -5139,6 +5176,7 @@ private fun SaleForm(products: List<Product>, vm: KhoViewModel, modifier: Modifi
                                             vm.saleQuantityUnit = "kg"
                                             vm.saleUnitPrice = formatCurrencyInput(branch.sellPrice.toString())
                                             productSearch = ""
+                                            focusManager.clearFocus()
                                         }
                                     ) {
                                         Row(
@@ -6951,6 +6989,10 @@ private fun ProductDialog(
     }
     GlassAlertDialog(
         onDismissRequest = { dismissProductDialog() },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        ),
         title = {
             DialogTitleWithClose(
                 if (product == null) "Thêm sản phẩm" else "Sửa sản phẩm",

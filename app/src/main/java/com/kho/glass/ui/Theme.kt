@@ -1,5 +1,7 @@
 package com.kho.glass.ui
 
+import android.app.Activity
+import android.graphics.drawable.ColorDrawable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -10,10 +12,14 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 enum class ThemeMode(val title: String) {
     SYSTEM("Theo hệ thống"),
@@ -168,6 +174,19 @@ fun KhoTheme(
     val pageTop = scheme.background
     val pageMid = scheme.primary.copy(alpha = if (dark) 0.08f else 0.04f).compositeOver(pageTop)
     val pageBottom = scheme.primary.copy(alpha = if (dark) 0.16f else 0.12f).compositeOver(pageTop)
+    // Keep the window behind the transparent status/navigation bars in the
+    // page color so the system bar never turns into a hard white strip, and
+    // flip the icon tint with the theme so it stays readable.
+    val view = LocalView.current
+    val backgroundArgb = background.toArgb()
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        window.setBackgroundDrawable(ColorDrawable(backgroundArgb))
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
     MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(LocalContentColor provides scheme.onBackground) {
             Box(

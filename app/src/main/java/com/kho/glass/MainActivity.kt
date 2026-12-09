@@ -1,11 +1,15 @@
 package com.kho.glass
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.kho.glass.ui.KhoRoot
 
 class MainActivity : ComponentActivity() {
@@ -15,6 +19,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyImmersiveMode(
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        )
         sharedImageUri.value = extractSharedImage(intent)
         sharedText.value = extractSharedText(intent)
         shortcutAction.value = extractShortcutAction(intent)
@@ -27,6 +34,22 @@ class MainActivity : ComponentActivity() {
                 shortcutAction = shortcutAction.value,
                 onShortcutHandled = { shortcutAction.value = null }
             )
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyImmersiveMode(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
+
+    private fun applyImmersiveMode(landscape: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (landscape) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
