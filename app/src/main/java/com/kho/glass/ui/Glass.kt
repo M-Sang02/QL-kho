@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Stable
@@ -121,8 +122,6 @@ private fun blurEffect(radius: Float): androidx.compose.ui.graphics.RenderEffect
         android.graphics.Shader.TileMode.CLAMP
     ).asComposeRenderEffect()
 
-private val blurRadius = 18.dp
-
 @Composable
 internal fun FrostedBackdrop(
     modifier: Modifier = Modifier,
@@ -130,6 +129,7 @@ internal fun FrostedBackdrop(
     enabled: Boolean,
     shape: Shape = RoundedCornerShape(24.dp),
     backdrop: BackdropGlassState? = null,
+    blurRadius: Dp = 18.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     var position by remember { mutableStateOf(Offset.Zero) }
@@ -140,9 +140,10 @@ internal fun FrostedBackdrop(
     // the tint instead of crashing.
     val blurSupported = enabled &&
         backdrop != null &&
+        blurRadius > 0.5.dp &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val blur = if (blurSupported) {
-        remember(density) {
+        remember(density, blurRadius) {
             runCatching { with(density) { blurEffect(blurRadius.toPx()) } }.getOrNull()
         }
     } else {

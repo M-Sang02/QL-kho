@@ -19,7 +19,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,7 +65,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -354,7 +352,8 @@ fun KhoApp(
                     .coerceIn(48f, 72f),
                 bottomTabSpacingDp = preferences.getFloat("bottom_tab_spacing_dp", 10f)
                     .coerceIn(0f, 24f),
-                glassEffectEnabled = preferences.getBoolean("glass_effect_enabled", false)
+                glassEffectEnabled = preferences.getBoolean("glass_effect_enabled", false),
+                glassBlurDp = preferences.getFloat("glass_blur_dp", 18f).coerceIn(0f, 30f)
             )
         )
     }
@@ -682,6 +681,7 @@ fun KhoApp(
             .putFloat("bottom_tab_height_dp", appearance.bottomTabHeightDp)
             .putFloat("bottom_tab_spacing_dp", appearance.bottomTabSpacingDp)
             .putBoolean("glass_effect_enabled", appearance.glassEffectEnabled)
+            .putFloat("glass_blur_dp", appearance.glassBlurDp)
             .apply()
     }
 
@@ -838,7 +838,8 @@ fun KhoApp(
                         tint = MaterialTheme.colorScheme.background,
                         enabled = appearance.glassEffectEnabled,
                         shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
-                        backdrop = glassBackdropState
+                        backdrop = glassBackdropState,
+                        blurRadius = appearance.glassBlurDp.dp
                     ) {
                     Column(
                         Modifier
@@ -1107,17 +1108,12 @@ fun KhoApp(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 24.dp, vertical = 8.dp)
-                            .height(appearance.bottomTabHeightDp.dp)
-                            .shadow(8.dp, RoundedCornerShape(percent = 50))
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                                RoundedCornerShape(percent = 50)
-                            ),
-                        tint = MaterialTheme.colorScheme.background,
+                            .height(appearance.bottomTabHeightDp.dp),
+                        tint = Color.Transparent,
                         enabled = appearance.glassEffectEnabled,
                         shape = RoundedCornerShape(percent = 50),
-                        backdrop = glassBackdropState
+                        backdrop = glassBackdropState,
+                        blurRadius = appearance.glassBlurDp.dp
                     ) {
                         val selectedIndex = if (tab == 8) 0 else tab.coerceIn(0, items.lastIndex)
                         val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
@@ -1178,7 +1174,6 @@ fun KhoApp(
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize()
-                    .captureBackdrop(glassBackdropState, appearance.glassEffectEnabled)
                     .pointerInput(tab) {
                         val edgeSize = 32.dp.toPx()
                         val touchSlop = viewConfiguration.touchSlop
@@ -1217,6 +1212,9 @@ fun KhoApp(
                 val containerHeight = maxHeight
                 AnimatedContent(
                     targetState = tab,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .captureBackdrop(glassBackdropState, appearance.glassEffectEnabled),
                     transitionSpec = {
                         if (targetState >= initialState) {
                             (slideInHorizontally(tween(220)) { width -> width / 5 } + fadeIn(tween(180))) togetherWith
@@ -1580,7 +1578,9 @@ fun KhoApp(
                             modifier = Modifier.fillMaxSize(),
                             tint = MaterialTheme.colorScheme.primary,
                             enabled = appearance.glassEffectEnabled,
-                            shape = CircleShape
+                            shape = CircleShape,
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp
                         ) {
                             Icon(
                                 if (archiveActions) Icons.Default.Edit else Icons.Default.Add,
@@ -1673,13 +1673,15 @@ fun KhoApp(
                                 }
                             },
                         containerColor = Color.Transparent,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        contentColor = MaterialTheme.colorScheme.onBackground
                     ) {
                         FrostedBackdrop(
                             modifier = Modifier.fillMaxSize(),
-                            tint = MaterialTheme.colorScheme.secondaryContainer,
+                            tint = Color.Transparent,
                             enabled = appearance.glassEffectEnabled,
-                            shape = CircleShape
+                            shape = CircleShape,
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp
                         ) {
                             Icon(
                                 if (archiveActions) Icons.Default.Restore else Icons.Default.QrCode2,
@@ -1688,6 +1690,7 @@ fun KhoApp(
                                 } else {
                                     "Nhấn giữ 1 giây để di chuyển; chạm để mở mã QR"
                                 },
+                                tint = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.align(Alignment.Center).size(20.dp)
                             )
                         }
@@ -1768,7 +1771,9 @@ fun KhoApp(
                                 modifier = Modifier.fillMaxSize(),
                                 tint = MaterialTheme.colorScheme.primary,
                                 enabled = appearance.glassEffectEnabled,
-                                shape = CircleShape
+                                shape = CircleShape,
+                                backdrop = glassBackdropState,
+                                blurRadius = appearance.glassBlurDp.dp
                             ) {
                                 Icon(
                                     Icons.Default.FilterList,
@@ -5967,7 +5972,7 @@ private fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Hiệu ứng kính mờ", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Mặc định tắt. Bật để làm mờ thanh tab dưới và menu ngăn kéo trên Android 12 trở lên; máy cũ hơn dùng nền giả kính.",
+                                "Mặc định tắt. Bật để làm mờ thanh tab dưới, menu ngăn kéo và các nút nổi trên Android 12 trở lên; máy cũ hơn dùng nền giả kính.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -5976,6 +5981,24 @@ private fun SettingsScreen(
                             onCheckedChange = { enabled ->
                                 onAppearanceChange(appearance.copy(glassEffectEnabled = enabled))
                             }
+                        )
+                    }
+                    if (appearance.glassEffectEnabled) {
+                        Text(
+                            if (appearance.glassBlurDp < 0.5f) {
+                                "Độ mờ: tắt"
+                            } else {
+                                "Độ mờ: ${appearance.glassBlurDp.toInt()} dp"
+                            },
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Slider(
+                            value = appearance.glassBlurDp,
+                            onValueChange = { blur ->
+                                onAppearanceChange(appearance.copy(glassBlurDp = blur))
+                            },
+                            valueRange = 0f..30f,
+                            steps = 5
                         )
                     }
                     Text("Màu giao diện", style = MaterialTheme.typography.titleSmall)
