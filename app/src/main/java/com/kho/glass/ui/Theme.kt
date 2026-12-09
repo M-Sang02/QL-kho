@@ -1,10 +1,15 @@
 package com.kho.glass.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 
@@ -88,7 +93,18 @@ fun KhoTheme(
         surface = customBackground ?: base.surface,
         background = customBackground ?: base.background
     )
-    MaterialTheme(colorScheme = scheme, content = content)
+    val pageTop = scheme.background
+    val pageMid = scheme.primary.copy(alpha = if (dark) 0.07f else 0.04f).compositeOver(pageTop)
+    val pageBottom = scheme.secondary.copy(alpha = if (dark) 0.24f else 0.55f).compositeOver(pageTop)
+    MaterialTheme(colorScheme = scheme) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.linearGradient(listOf(pageTop, pageMid, pageBottom)))
+        ) {
+            content()
+        }
+    }
 }
 
 private fun contrastingText(background: Color): Color {

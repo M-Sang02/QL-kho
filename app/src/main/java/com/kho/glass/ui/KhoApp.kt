@@ -37,8 +37,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -269,7 +271,9 @@ fun KhoApp(
     sharedImageUri: Uri? = null,
     onSharedImageHandled: () -> Unit = {},
     sharedText: String? = null,
-    onSharedTextHandled: () -> Unit = {}
+    onSharedTextHandled: () -> Unit = {},
+    shortcutAction: String? = null,
+    onShortcutHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
@@ -432,6 +436,19 @@ fun KhoApp(
         )
     }
     var recentOnly by remember { mutableStateOf(false) }
+    LaunchedEffect(shortcutAction) {
+        when (shortcutAction) {
+            "add_product" -> vm.addDialog = true
+            "search" -> {
+                tab = 6
+                productFilter = ProductFilter.ALL
+                recentOnly = false
+            }
+            "qr" -> tab = 9
+            else -> return@LaunchedEffect
+        }
+        onShortcutHandled()
+    }
     var filterDialogVisible by remember { mutableStateOf(false) }
     var zoomedProduct by remember { mutableStateOf<Product?>(null) }
     var selectedSearchProduct by remember { mutableStateOf<Product?>(null) }
@@ -810,10 +827,25 @@ fun KhoApp(
             drawerState = drawerState,
             drawerContent = {
                 ModalDrawerSheet(
-                    drawerContainerColor = MaterialTheme.colorScheme.background
+                    drawerContainerColor = Color.Transparent,
+                    drawerContentColor = MaterialTheme.colorScheme.onSurface,
+                    drawerTonalElevation = 0.dp,
+                    drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                    windowInsets = WindowInsets(0, 0, 0, 0)
                 ) {
+                    FrostedBackdrop(
+                        modifier = Modifier.fillMaxHeight(),
+                        tint = MaterialTheme.colorScheme.background,
+                        enabled = appearance.glassEffectEnabled,
+                        shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                        backdrop = glassBackdropState
+                    ) {
                     Column(
-                        Modifier.fillMaxHeight().verticalScroll(rememberScrollState())
+                        Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .verticalScroll(rememberScrollState())
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
@@ -962,10 +994,12 @@ fun KhoApp(
                             }
                         )
                     }
+                    }
                 }
             }
         ) {
         Scaffold(
+            containerColor = Color.Transparent,
             topBar = {
                 FrostedBackdrop(
                     modifier = Modifier.fillMaxWidth().height(72.dp),
@@ -1751,7 +1785,7 @@ fun KhoApp(
 
         if (confirmBulkArchiveDelete) {
             val selectedCount = selectedArchivedProductIds.size
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { confirmBulkArchiveDelete = false },
                 title = { DialogTitleWithClose("Xóa sản phẩm đã chọn?") { confirmBulkArchiveDelete = false } },
                 text = {
@@ -2144,7 +2178,7 @@ fun KhoApp(
             )
         }
         shareCodeDialog?.let { code ->
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { shareCodeDialog = null },
                 title = { DialogTitleWithClose("Mã chia sẻ kho") { shareCodeDialog = null } },
                 text = {
@@ -2184,7 +2218,7 @@ fun KhoApp(
             )
         }
         warehouseAction?.let { warehouse ->
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { warehouseAction = null },
                 title = { DialogTitleWithClose(warehouse.name) { warehouseAction = null } },
                 text = {
@@ -2244,7 +2278,7 @@ fun KhoApp(
             )
         }
         deleteWarehouseTarget?.let { warehouse ->
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { deleteWarehouseTarget = null },
                 title = { DialogTitleWithClose("Xóa kho “${warehouse.name}”?") { deleteWarehouseTarget = null } },
                 text = {
@@ -2454,7 +2488,7 @@ private fun WarehouseCodeDialog(
     onJoin: (String) -> Unit
 ) {
     var code by remember(initialCode) { mutableStateOf(initialCode) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Nhập mã kho", onDismiss) },
         text = {
@@ -2487,7 +2521,7 @@ private fun WarehouseNameDialog(
     onSave: (String) -> Unit
 ) {
     var name by remember(initialName, title) { mutableStateOf(initialName) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose(title, onDismiss) },
         text = {
@@ -2807,7 +2841,7 @@ private fun QrActionsDialog(
     onEdit: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Quản lý mã QR", onDismiss) },
         text = {
@@ -2838,7 +2872,7 @@ private fun QrManagerDialog(
     onDismiss: () -> Unit
 ) {
     var menuEntryId by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Các tab mã QR", onDismiss) },
         text = {
@@ -2927,7 +2961,7 @@ private fun QrEntryDialog(
         mutableStateOf(initialEntry?.note ?: DEFAULT_QR_NOTE)
     }
     var error by remember(initialEntry?.id) { mutableStateOf<String?>(null) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             DialogTitleWithClose(
@@ -3282,7 +3316,7 @@ private fun ProductFilterDialog(
     onSortAscendingChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Lọc và sắp xếp sản phẩm", onDismiss) },
         text = {
@@ -3336,7 +3370,7 @@ private fun ProductQuickDetailsDialog(
     onViewInInventory: () -> Unit,
     onHide: () -> Unit
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose(product.name, onDismiss) },
         text = {
@@ -3404,7 +3438,7 @@ private fun SharedImageDialog(
     val matches = products.filter {
         it.name.contains(query.trim(), ignoreCase = true)
     }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = { if (!working) onDismiss() },
         title = { DialogTitleWithClose("Sử dụng ảnh được chia sẻ") { if (!working) onDismiss() } },
         text = {
@@ -3751,7 +3785,7 @@ private fun Inventory(
         )
     }
     hidingProduct?.let { product ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { hidingProduct = null },
             title = { DialogTitleWithClose("Ẩn tồn kho?") { hidingProduct = null } },
             text = {
@@ -3794,7 +3828,7 @@ private fun Inventory(
         )
     }
     deletingProduct?.let { product ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { deletingProduct = null },
             title = { DialogTitleWithClose("Xóa hẳn sản phẩm?") { deletingProduct = null } },
             text = {
@@ -3839,7 +3873,7 @@ private fun UnitSummaryLabelDialog(
     onSave: (String) -> Unit
 ) {
     var label by remember(product.id) { mutableStateOf(product.unitSummaryLabel) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Đổi nhãn loại", onDismiss) },
         text = {
@@ -3874,7 +3908,7 @@ private fun PartialHideDialog(
     }
     var quantityValue by remember(product.id) { mutableStateOf("") }
     val selectedBranch = product.branches.firstOrNull { it.id == selectedBranchId }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Ẩn một phần tồn kho") { onDismiss() } },
         text = {
@@ -4374,7 +4408,7 @@ private fun StockInDialog(
     var cost by remember(branch.id) { mutableStateOf(if (branch.buyPrice > 0) branch.buyPrice.toString() else "") }
     var quantityUnit by remember(branch.id) { mutableStateOf("kg") }
     var error by remember(branch.id) { mutableStateOf<String?>(null) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Nhập ${branch.name}", onDismiss) },
         text = {
@@ -4442,7 +4476,7 @@ private fun PriceDialog(
 ) {
     var price by remember(branch.id) { mutableStateOf(branch.sellPrice.toString()) }
     var error by remember(branch.id) { mutableStateOf<String?>(null) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Giá bán · ${branch.name}", onDismiss) },
         text = {
@@ -4477,7 +4511,7 @@ private fun AddUnitDialog(
     var unitType by remember(product.id) { mutableStateOf(UnitType.WEIGHT) }
     var customName by remember(product.id) { mutableStateOf("") }
     var error by remember(product.id) { mutableStateOf<String?>(null) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Thêm đơn vị · ${product.name}", onDismiss) },
         text = {
@@ -4799,7 +4833,7 @@ private fun OrdersScreen(orders: List<SalesOrder>, vm: KhoViewModel) {
         }
     }
     paymentOrder?.let { order ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { paymentOrder = null },
             title = { DialogTitleWithClose("Ghi nhận thanh toán") { paymentOrder = null } },
             text = {
@@ -4832,7 +4866,7 @@ private fun OrdersScreen(orders: List<SalesOrder>, vm: KhoViewModel) {
         )
     }
     cancelOrder?.let { order ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { cancelOrder = null },
             title = { DialogTitleWithClose("Hủy đơn hàng?") { cancelOrder = null } },
             text = {
@@ -5102,7 +5136,7 @@ private fun RenameWarehouseDialog(
     onSave: (String) -> Unit
 ) {
     var name by remember(currentName) { mutableStateOf(currentName) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Đổi tên kho", onDismiss) },
         text = {
@@ -5150,7 +5184,7 @@ private fun InventoryImportDialog(
         it.action == DuplicateImportAction.CREATE_NEW && it.newName.isNullOrBlank()
     } || newNames.map { it.lowercase(Locale.ROOT) }.distinct().size != newNames.size ||
         newNames.any { it.lowercase(Locale.ROOT) in existingNames }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose("Kiểm tra sản phẩm nhập", onDismiss) },
         text = {
@@ -5288,7 +5322,7 @@ private fun ColorPickerDialog(
         brightness = (1f - position.y / height).coerceIn(0f, 1f)
     }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { DialogTitleWithClose(title, onDismiss) },
         text = {
@@ -5933,7 +5967,7 @@ private fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Hiệu ứng kính mờ", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Mặc định tắt. Bật công tắc để làm mờ thanh trên, thanh dưới và nút nổi.",
+                                "Mặc định tắt. Bật để làm mờ thanh tab dưới và menu ngăn kéo trên Android 12 trở lên; máy cũ hơn dùng nền giả kính.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -6087,7 +6121,7 @@ private fun SettingsScreen(
         }
     }
     if (showNearbyShareDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showNearbyShareDialog = false },
             title = { DialogTitleWithClose("Chia sẻ xung quanh") { showNearbyShareDialog = false } },
             text = {
@@ -6169,7 +6203,7 @@ private fun SettingsScreen(
         )
     }
     if (confirmDeleteAll) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { confirmDeleteAll = false },
             title = { DialogTitleWithClose("Xóa toàn bộ sản phẩm?") { confirmDeleteAll = false } },
             text = {
@@ -6328,7 +6362,7 @@ private fun ProductDialog(
             error = "Không thể tạo địa chỉ ảnh tạm."
         }
     }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = { dismissProductDialog() },
         title = {
             DialogTitleWithClose(
@@ -6785,6 +6819,12 @@ private fun decodeProductThumbnail(path: String): Bitmap? {
     )
 }
 
+private const val PRODUCT_IMAGE_MAX_DIMENSION = 1280
+private const val PRODUCT_IMAGE_TARGET_BYTES = 280 * 1024
+private const val PRODUCT_IMAGE_MAX_BYTES = 560 * 1024
+private const val PRODUCT_IMAGE_MIN_QUALITY = 72
+private const val PRODUCT_IMAGE_KEEP_BYTES = 220 * 1024
+
 private fun persistProductImage(
     context: Context,
     uri: Uri?,
@@ -6798,16 +6838,28 @@ private fun persistProductImage(
     }
     val destination = File(imageDirectory, "${java.util.UUID.randomUUID()}.jpg")
     try {
+        if (bitmap == null) {
+            val sourceUri = checkNotNull(uri)
+            val bounds = readImageBounds(context, sourceUri)
+            val inputSize = sourceSizeBytes ?: queryImageSize(context, sourceUri)
+            val isJpeg = context.contentResolver.getType(sourceUri)
+                ?.equals("image/jpeg", ignoreCase = true) == true
+            val withinLimit = bounds != null &&
+                maxOf(bounds.first, bounds.second) <= PRODUCT_IMAGE_MAX_DIMENSION
+            if (isJpeg && withinLimit && inputSize != null &&
+                inputSize <= PRODUCT_IMAGE_KEEP_BYTES
+            ) {
+                val copied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(destination).use { output -> input.copyTo(output) }
+                    true
+                } ?: false
+                if (copied && destination.length() > 0L) return destination.absolutePath
+            }
+        }
         var sourceBitmap = bitmap ?: decodeProductImage(context, checkNotNull(uri))
         try {
-            val inputSize = sourceSizeBytes ?: uri?.let { queryImageSize(context, it) }
-            val maxDimension = when {
-                inputSize != null && inputSize > 10L * 1024 * 1024 -> 854
-                inputSize != null && inputSize > 5L * 1024 * 1024 -> 1280
-                else -> Int.MAX_VALUE
-            }
-            if (maxOf(sourceBitmap.width, sourceBitmap.height) > maxDimension) {
-                val scale = maxDimension.toFloat() /
+            if (maxOf(sourceBitmap.width, sourceBitmap.height) > PRODUCT_IMAGE_MAX_DIMENSION) {
+                val scale = PRODUCT_IMAGE_MAX_DIMENSION.toFloat() /
                     maxOf(sourceBitmap.width, sourceBitmap.height)
                 val resized = Bitmap.createScaledBitmap(
                     sourceBitmap,
@@ -6818,11 +6870,29 @@ private fun persistProductImage(
                 if (resized !== sourceBitmap) sourceBitmap.recycle()
                 sourceBitmap = resized
             }
-            FileOutputStream(destination).use { output ->
-                if (!sourceBitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)) {
-                    throw IOException("Không mã hóa được ảnh.")
-                }
+            var quality = 88
+            var encoded = encodeJpeg(sourceBitmap, quality)
+            while (
+                encoded.size > PRODUCT_IMAGE_TARGET_BYTES &&
+                quality > PRODUCT_IMAGE_MIN_QUALITY
+            ) {
+                quality = (quality - 8).coerceAtLeast(PRODUCT_IMAGE_MIN_QUALITY)
+                encoded = encodeJpeg(sourceBitmap, quality)
             }
+            var shrinkAttempts = 0
+            while (encoded.size > PRODUCT_IMAGE_MAX_BYTES && shrinkAttempts < 2) {
+                val scaled = Bitmap.createScaledBitmap(
+                    sourceBitmap,
+                    (sourceBitmap.width * 0.75f).toInt().coerceAtLeast(1),
+                    (sourceBitmap.height * 0.75f).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (scaled !== sourceBitmap) sourceBitmap.recycle()
+                sourceBitmap = scaled
+                encoded = encodeJpeg(sourceBitmap, 84)
+                shrinkAttempts++
+            }
+            FileOutputStream(destination).use { it.write(encoded) }
         } finally {
             sourceBitmap.recycle()
         }
@@ -6835,6 +6905,31 @@ private fun persistProductImage(
         throw IOException("Không có quyền đọc ảnh đã chọn.", failure)
     }
 }
+
+private fun encodeJpeg(bitmap: Bitmap, quality: Int): ByteArray =
+    java.io.ByteArrayOutputStream(64 * 1024).use { output ->
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) {
+            throw IOException("Không mã hóa được ảnh.")
+        }
+        output.toByteArray()
+    }
+
+private fun readImageBounds(context: Context, uri: Uri): Pair<Int, Int>? =
+    try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            bounds.outWidth to bounds.outHeight
+        } else {
+            null
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
 
 private fun copyQrImageToCropCache(context: Context, source: Uri): File {
     val directory = File(context.cacheDir, "product-captures")

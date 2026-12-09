@@ -53,6 +53,7 @@ object InventoryBackup {
         val output = resolver.openOutputStream(destination, "w")
             ?: throw IOException("Không mở được tệp ZIP để ghi.")
         ZipOutputStream(output.buffered()).use { zip ->
+            zip.setLevel(java.util.zip.Deflater.BEST_SPEED)
             val manifest = JSONObject().put("formatVersion", 2)
             val productArray = JSONArray()
             products.forEachIndexed { index, product ->
@@ -103,9 +104,36 @@ object InventoryBackup {
     }
 
     fun read(context: Context, source: Uri): List<InventoryBackupProduct> {
+        val imageDirectory = File(context.filesDir, "product-images")
+        if (!imageDirectory.exists() && !imageDirectory.mkdirs()) {
+            throw IOException("Không tạo được thư mục ảnh.")
+        }
+        val imageFiles = LinkedHashMap<String, File>()
+        val imported = try {
+            val manifestBytes = readZipEntries(context, source, imageDirectory, imageFiles)
+            parseProducts(manifestBytes, imageFiles)
+        } catch (failure: Exception) {
+            imageFiles.values.forEach { it.delete() }
+            throw failure
+        }
+        val referenced = imported
+            .flatMap { listOfNotNull(it.imagePath) + it.additionalImagePaths }
+            .toSet()
+        imageFiles.values
+            .map { it.absolutePath }
+            .filter { it !in referenced }
+            .forEach { File(it).delete() }
+        return imported
+    }
+
+    private fun readZipEntries(
+        context: Context,
+        source: Uri,
+        imageDirectory: File,
+        imageFiles: MutableMap<String, File>
+    ): ByteArray {
         var manifestBytes: ByteArray? = null
-        val imageBytes = mutableMapOf<String, ByteArray>()
-        var totalBytes = 0
+        var totalBytes = 0L
         var entryCount = 0
         val input = context.contentResolver.openInputStream(source)
             ?: throw IOException("Không mở được tệp ZIP.")
@@ -115,28 +143,26 @@ object InventoryBackup {
                 entryCount++
                 require(entryCount <= MAX_ENTRIES) { "Tệp ZIP có quá nhiều mục." }
                 if (!entry.isDirectory) {
-                    require(!entry.name.startsWith("/") &&
-                        !entry.name.contains("\\") &&
-                        entry.name.split('/').none { it == ".." }
-                    ) {
-                        "Tệp ZIP có đường dẫn không hợp lệ."
-                    }
-                    val contents = zip.readLimited()
-                    totalBytes += contents.size
-                    require(totalBytes <= MAX_TOTAL_BYTES) {
-                        "Tệp sao lưu vượt quá giới hạn dung lượng."
-                    }
+                    require(validEntryName(entry.name)) { "Tệp ZIP có đường dẫn không hợp lệ." }
                     when {
                         entry.name == MANIFEST -> {
                             require(manifestBytes == null) { "ZIP có nhiều tệp inventory.json." }
+                            val contents = zip.readLimited()
+                            totalBytes += contents.size
+                            require(totalBytes <= MAX_TOTAL_BYTES) {
+                                "Tệp sao lưu vượt quá giới hạn dung lượng."
+                            }
                             manifestBytes = contents
                         }
-                        entry.name.startsWith("images/") &&
-                            entry.name.removePrefix("images/").isNotBlank() &&
-                            !entry.name.removePrefix("images/").contains('/') -> {
-                            require(imageBytes.put(entry.name, contents) == null) {
-                                "ZIP có tên ảnh bị lặp."
-                            }
+                        entry.name.startsWith("images/") && validImageName(entry.name) -> {
+                            require(!imageFiles.containsKey(entry.name)) { "ZIP có tên ảnh bị lặp." }
+                            val file = File(imageDirectory, "${UUID.randomUUID()}.jpg")
+                            imageFiles[entry.name] = file
+                            totalBytes += zip.streamToFile(
+                                file,
+                                MAX_ENTRY_BYTES.toLong(),
+                                MAX_TOTAL_BYTES.toLong() - totalBytes
+                            )
                         }
                         else -> throw IOException("ZIP chứa tệp không được hỗ trợ.")
                     }
@@ -144,8 +170,23 @@ object InventoryBackup {
                 zip.closeEntry()
             }
         }
-        val manifestContent = manifestBytes ?: throw IOException("ZIP không có tệp inventory.json.")
+        return manifestBytes ?: throw IOException("ZIP không có tệp inventory.json.")
+    }
 
+    private fun validEntryName(name: String): Boolean =
+        !name.startsWith("/") &&
+            !name.contains("\\") &&
+            name.split('/').none { it == ".." }
+
+    private fun validImageName(name: String): Boolean {
+        val inner = name.removePrefix("images/")
+        return inner.isNotBlank() && !inner.contains('/')
+    }
+
+    private fun parseProducts(
+        manifestContent: ByteArray,
+        imageFiles: Map<String, File>
+    ): List<InventoryBackupProduct> {
         val manifest = try {
             JSONObject(String(manifestContent, Charsets.UTF_8))
         } catch (failure: JSONException) {
@@ -155,82 +196,66 @@ object InventoryBackup {
         require(formatVersion in 1..2) { "Phiên bản tệp sao lưu không được hỗ trợ." }
         val products = manifest.optJSONArray("products")
             ?: throw IOException("Tệp sao lưu thiếu danh sách sản phẩm.")
-        val imageDirectory = File(context.filesDir, "product-images")
-        if (!imageDirectory.exists() && !imageDirectory.mkdirs()) {
-            throw IOException("Không tạo được thư mục ảnh.")
-        }
         val imported = mutableListOf<InventoryBackupProduct>()
-        val createdImagePaths = mutableListOf<String>()
-        try {
-            for (index in 0 until products.length()) {
-                val product = products.getJSONObject(index)
-                val name = product.getString("name").trim()
-                require(name.isNotBlank()) { "Tệp sao lưu có sản phẩm chưa đặt tên." }
-                val unitsJson = product.getJSONArray("units")
-                require(unitsJson.length() > 0) { "Sản phẩm “$name” không có đơn vị." }
-                val unitNames = mutableSetOf<String>()
-                val units = (0 until unitsJson.length()).map { unitIndex ->
-                    val unit = unitsJson.getJSONObject(unitIndex)
-                    val quantity = unit.getDouble("quantity")
-                    val buy = unit.getLong("buyPrice")
-                    val sell = unit.getLong("sellPrice")
-                    val unitName = unit.getString("name").trim()
-                    require(unitName.isNotBlank()) { "Sản phẩm “$name” có đơn vị chưa đặt tên." }
-                    require(unitNames.add(unitName.lowercase(Locale.ROOT))) {
-                        "Sản phẩm “$name” có đơn vị bị lặp."
-                    }
-                    val unitType = UnitType.valueOf(unit.getString("unitType"))
-                    require(quantity.isFinite() && quantity >= 0.0 && buy >= 0L && sell >= 0L) {
-                        "Dữ liệu tồn kho/giá không hợp lệ cho “$name”."
-                    }
-                    require(unitType != UnitType.PIECE || quantity % 1.0 == 0.0) {
-                        "Số lượng Cái không hợp lệ cho “$name”."
-                    }
-                    InventoryBackupUnit(
-                        name = unitName,
-                        unitType = unitType,
-                        quantity = quantity,
-                        buyPrice = buy,
-                        sellPrice = sell
-                    )
+        for (index in 0 until products.length()) {
+            val product = products.getJSONObject(index)
+            val name = product.getString("name").trim()
+            require(name.isNotBlank()) { "Tệp sao lưu có sản phẩm chưa đặt tên." }
+            val unitsJson = product.getJSONArray("units")
+            require(unitsJson.length() > 0) { "Sản phẩm “$name” không có đơn vị." }
+            val unitNames = mutableSetOf<String>()
+            val units = (0 until unitsJson.length()).map { unitIndex ->
+                val unit = unitsJson.getJSONObject(unitIndex)
+                val quantity = unit.getDouble("quantity")
+                val buy = unit.getLong("buyPrice")
+                val sell = unit.getLong("sellPrice")
+                val unitName = unit.getString("name").trim()
+                require(unitName.isNotBlank()) { "Sản phẩm “$name” có đơn vị chưa đặt tên." }
+                require(unitNames.add(unitName.lowercase(Locale.ROOT))) {
+                    "Sản phẩm “$name” có đơn vị bị lặp."
                 }
-                val imageEntry = product.optString("imageEntry")
-                    .takeUnless { it.isBlank() || it == "null" }
-                val imagePath = imageEntry?.let { entry ->
-                    require(entry.startsWith("images/") &&
-                        !entry.removePrefix("images/").contains('/')
-                    ) { "Đường dẫn ảnh không hợp lệ cho “$name”." }
-                    val bytes = imageBytes[entry]
-                        ?: throw IOException("Thiếu ảnh sản phẩm “$name” trong ZIP.")
-                    val file = File(imageDirectory, "${UUID.randomUUID()}.jpg")
-                    createdImagePaths += file.absolutePath
-                    FileOutputStream(file).use { it.write(bytes) }
-                    file.absolutePath
+                val unitType = UnitType.valueOf(unit.getString("unitType"))
+                require(quantity.isFinite() && quantity >= 0.0 && buy >= 0L && sell >= 0L) {
+                    "Dữ liệu tồn kho/giá không hợp lệ cho “$name”."
                 }
-                val additionalImagePaths = mutableListOf<String>()
-                val additionalImageEntries = product.optJSONArray("additionalImageEntries")
-                if (additionalImageEntries != null) {
-                    require(additionalImageEntries.length() <= 10) {
-                        "Sản phẩm “$name” có quá 10 ảnh phụ."
-                    }
-                    for (imageIndex in 0 until additionalImageEntries.length()) {
-                        val entry = additionalImageEntries.getString(imageIndex)
-                        require(entry.startsWith("images/") &&
-                            !entry.removePrefix("images/").contains('/')
-                        ) { "Đường dẫn ảnh phụ không hợp lệ cho “$name”." }
-                        val bytes = imageBytes[entry]
-                            ?: throw IOException("Thiếu ảnh phụ của sản phẩm “$name” trong ZIP.")
-                        val file = File(imageDirectory, "${UUID.randomUUID()}.jpg")
-                        createdImagePaths += file.absolutePath
-                        FileOutputStream(file).use { it.write(bytes) }
-                        additionalImagePaths += file.absolutePath
-                    }
+                require(unitType != UnitType.PIECE || quantity % 1.0 == 0.0) {
+                    "Số lượng Cái không hợp lệ cho “$name”."
                 }
-                imported += InventoryBackupProduct(name, imagePath, units, additionalImagePaths)
+                InventoryBackupUnit(
+                    name = unitName,
+                    unitType = unitType,
+                    quantity = quantity,
+                    buyPrice = buy,
+                    sellPrice = sell
+                )
             }
-        } catch (failure: Exception) {
-            deleteImages(createdImagePaths)
-            throw failure
+            val imageEntry = product.optString("imageEntry")
+                .takeUnless { it.isBlank() || it == "null" }
+            val imagePath = imageEntry?.let { entry ->
+                require(entry.startsWith("images/") && validImageName(entry)) {
+                    "Đường dẫn ảnh không hợp lệ cho “$name”."
+                }
+                (imageFiles[entry]
+                    ?: throw IOException("Thiếu ảnh sản phẩm “$name” trong ZIP."))
+                    .absolutePath
+            }
+            val additionalImagePaths = mutableListOf<String>()
+            val additionalImageEntries = product.optJSONArray("additionalImageEntries")
+            if (additionalImageEntries != null) {
+                require(additionalImageEntries.length() <= 10) {
+                    "Sản phẩm “$name” có quá 10 ảnh phụ."
+                }
+                for (imageIndex in 0 until additionalImageEntries.length()) {
+                    val entry = additionalImageEntries.getString(imageIndex)
+                    require(entry.startsWith("images/") && validImageName(entry)) {
+                        "Đường dẫn ảnh phụ không hợp lệ cho “$name”."
+                    }
+                    additionalImagePaths += (imageFiles[entry]
+                        ?: throw IOException("Thiếu ảnh phụ của sản phẩm “$name” trong ZIP."))
+                        .absolutePath
+                }
+            }
+            imported += InventoryBackupProduct(name, imagePath, units, additionalImagePaths)
         }
         return imported
     }
@@ -262,5 +287,26 @@ object InventoryBackup {
             output.write(buffer, 0, read)
         }
         return output.toByteArray()
+    }
+
+    private fun ZipInputStream.streamToFile(
+        file: File,
+        entryLimit: Long,
+        totalRemaining: Long
+    ): Long {
+        var written = 0L
+        FileOutputStream(file).use { output ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = read(buffer)
+                if (read < 0) break
+                written += read
+                if (written > entryLimit || written > totalRemaining) {
+                    throw IOException("Tệp sao lưu vượt quá giới hạn dung lượng.")
+                }
+                output.write(buffer, 0, read)
+            }
+        }
+        return written
     }
 }

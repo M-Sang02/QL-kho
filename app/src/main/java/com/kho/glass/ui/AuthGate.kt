@@ -42,7 +42,9 @@ fun KhoRoot(
     sharedImageUri: Uri? = null,
     onSharedImageHandled: () -> Unit = {},
     sharedText: String? = null,
-    onSharedTextHandled: () -> Unit = {}
+    onSharedTextHandled: () -> Unit = {},
+    shortcutAction: String? = null,
+    onShortcutHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     PocketBaseAuth.initialize(context)
@@ -78,7 +80,7 @@ fun KhoRoot(
     }
 
     pendingStorageChoice?.let { (signedInSession, sourceId) ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = {},
             title = { Text("Chọn kho cho tài khoản") },
             text = {
@@ -168,7 +170,9 @@ fun KhoRoot(
             sharedImageUri = sharedImageUri,
             onSharedImageHandled = onSharedImageHandled,
             sharedText = sharedText,
-            onSharedTextHandled = onSharedTextHandled
+            onSharedTextHandled = onSharedTextHandled,
+            shortcutAction = shortcutAction,
+            onShortcutHandled = onShortcutHandled
         )
     }
 }

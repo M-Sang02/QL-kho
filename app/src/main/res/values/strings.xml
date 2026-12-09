@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Quản lý kho</string>
+    <string name="shortcut_add_short">Thêm SP</string>
+    <string name="shortcut_add_long">Thêm sản phẩm mới</string>
+    <string name="shortcut_search_short">Tìm kiếm</string>
+    <string name="shortcut_search_long">Tìm sản phẩm nhanh</string>
+    <string name="shortcut_qr_short">Mã QR</string>
+    <string name="shortcut_qr_long">Mở mã QR nhận tiền</string>
 </resources>

@@ -34,8 +34,13 @@ import androidx.compose.ui.unit.dp
 
 @Stable
 internal class BackdropGlassState {
-    var renderNode by mutableStateOf<Any?>(null)
-    var rootPosition by mutableStateOf(Offset.Zero)
+    // Written during the draw phase; Compose state here would force a
+    // recomposition every frame, which stutters on weaker Android 12/13 GPUs.
+    @Volatile
+    var renderNode: Any? = null
+
+    @Volatile
+    var rootPosition: Offset = Offset.Zero
 }
 
 @Composable
@@ -43,14 +48,28 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(24.dp)
     Column(
         modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+            .clip(shape)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(
+                        scheme.surface.copy(alpha = 0.88f),
+                        scheme.surfaceVariant.copy(alpha = 0.55f)
+                    )
+                )
+            )
             .border(
                 1.dp,
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
-                RoundedCornerShape(24.dp)
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(
+                        scheme.onSurface.copy(alpha = 0.16f),
+                        scheme.onSurface.copy(alpha = 0.03f)
+                    )
+                ),
+                shape
             )
             .padding(16.dp),
         content = content
@@ -102,6 +121,8 @@ private fun blurEffect(radius: Float): androidx.compose.ui.graphics.RenderEffect
         android.graphics.Shader.TileMode.CLAMP
     ).asComposeRenderEffect()
 
+private val blurRadius = 18.dp
+
 @Composable
 internal fun FrostedBackdrop(
     modifier: Modifier = Modifier,
@@ -112,13 +133,22 @@ internal fun FrostedBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     var position by remember { mutableStateOf(Offset.Zero) }
-    val blurEnabled = enabled && backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val density = LocalDensity.current
-    val blur = if (blurEnabled) {
-        remember(density) { with(density) { blurEffect(18.dp.toPx()) } }
+    // RenderEffect exists from Android 12 (API 31); Android 12/13 are the
+    // oldest devices with real blur. Everything below keeps the opaque
+    // faux-glass tint. Creation is guarded so a quirky driver falls back to
+    // the tint instead of crashing.
+    val blurSupported = enabled &&
+        backdrop != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val blur = if (blurSupported) {
+        remember(density) {
+            runCatching { with(density) { blurEffect(blurRadius.toPx()) } }.getOrNull()
+        }
     } else {
         null
     }
+    val blurEnabled = blur != null
 
     Box(modifier.clip(shape).onGloballyPositioned { position = it.positionInWindow() }) {
         if (blurEnabled) {
@@ -133,18 +163,23 @@ internal fun FrostedBackdrop(
                             ?: return@drawWithContent
                         val origin = source.rootPosition
                         drawIntoCanvas { canvas ->
-                            val native = canvas.nativeCanvas
-                            native.save()
-                            native.translate(origin.x - position.x, origin.y - position.y)
-                            native.drawRenderNode(node)
-                            native.restore()
+                            runCatching {
+                                val native = canvas.nativeCanvas
+                                val saved = native.save()
+                                try {
+                                    native.translate(origin.x - position.x, origin.y - position.y)
+                                    native.drawRenderNode(node)
+                                } finally {
+                                    native.restoreToCount(saved)
+                                }
+                            }
                         }
                     }
             )
         }
         Box(
             Modifier.matchParentSize().background(
-                tint.copy(alpha = if (enabled) 0.32f else 1f)
+                tint.copy(alpha = if (blurEnabled) 0.32f else if (enabled) 0.94f else 1f)
             )
         )
         content()

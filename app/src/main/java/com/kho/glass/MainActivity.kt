@@ -11,17 +11,21 @@ import com.kho.glass.ui.KhoRoot
 class MainActivity : ComponentActivity() {
     private val sharedImageUri = mutableStateOf<Uri?>(null)
     private val sharedText = mutableStateOf<String?>(null)
+    private val shortcutAction = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sharedImageUri.value = extractSharedImage(intent)
         sharedText.value = extractSharedText(intent)
+        shortcutAction.value = extractShortcutAction(intent)
         setContent {
             KhoRoot(
                 sharedImageUri = sharedImageUri.value,
                 onSharedImageHandled = { sharedImageUri.value = null },
                 sharedText = sharedText.value,
-                onSharedTextHandled = { sharedText.value = null }
+                onSharedTextHandled = { sharedText.value = null },
+                shortcutAction = shortcutAction.value,
+                onShortcutHandled = { shortcutAction.value = null }
             )
         }
     }
@@ -31,6 +35,14 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         sharedImageUri.value = extractSharedImage(intent)
         sharedText.value = extractSharedText(intent)
+        shortcutAction.value = extractShortcutAction(intent)
+    }
+
+    private fun extractShortcutAction(intent: Intent?): String? =
+        intent?.getStringExtra(EXTRA_SHORTCUT_ACTION)?.takeIf { it.isNotBlank() }
+
+    companion object {
+        const val EXTRA_SHORTCUT_ACTION = "com.kho.glass.extra.SHORTCUT_ACTION"
     }
 
     private fun extractSharedImage(intent: Intent?): Uri? {
