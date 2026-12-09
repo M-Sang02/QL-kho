@@ -278,12 +278,11 @@ private const val DEFAULT_QR_NOTE = "Nhấn giữ để sao chép"
 // Khoảng trống cuối danh sách để nội dung không nằm mãi dưới thanh tab nổi.
 private val BOTTOM_BAR_CLEARANCE = 104.dp
 
-// Ở màn hình ngang thanh tab gộp thành một thanh ngang ở giữa đáy nên chừa
-// khoảng trống vừa đủ cho thanh đó.
+// Ở màn hình ngang hai nhóm tab nằm ở hai ray dọc hai bên nên chỉ cần lề đáy nhỏ.
 @Composable
 private fun bottomClearance(): androidx.compose.ui.unit.Dp =
     if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-        96.dp
+        12.dp
     } else {
         BOTTOM_BAR_CLEARANCE
     }
@@ -314,12 +313,12 @@ fun KhoApp(
     val landscapeCutout = WindowInsets.displayCutout.asPaddingValues()
     val layoutDirection = LocalLayoutDirection.current
     val landscapeSideStart = if (isLandscape) {
-        landscapeCutout.calculateStartPadding(layoutDirection)
+        landscapeCutout.calculateStartPadding(layoutDirection) + 74.dp
     } else {
         0.dp
     }
     val landscapeSideEnd = if (isLandscape) {
-        landscapeCutout.calculateEndPadding(layoutDirection)
+        landscapeCutout.calculateEndPadding(layoutDirection) + 74.dp
     } else {
         0.dp
     }
@@ -1766,7 +1765,7 @@ fun KhoApp(
                 } else if (tab == 6) {
                     val fabSize = 56.dp
                     val fabMargin = 16.dp
-                    val bottomReserve = if (isLandscape) 92.dp else BOTTOM_BAR_CLEARANCE
+                    val bottomReserve = if (isLandscape) 12.dp else BOTTOM_BAR_CLEARANCE
                     val density = LocalDensity.current
                     Box(
                         modifier = Modifier.fillMaxSize()
@@ -1966,27 +1965,34 @@ fun KhoApp(
                         archivedSelectionMode
                     val quickActions = tab == 0 || tab == 8
                     val selectedIds = selectedArchivedProductIds.toList()
-                    val dividerColor = MaterialTheme.colorScheme.outlineVariant
-                    // One horizontal glass bar keeps both action groups reachable
-                    // with the thumb; groups collapse on screens without QR/Add.
+                    val railGap = appearance.bottomTabSpacingDp.dp
+                    val actionRailCount = 3 + if (quickActions) 1 else 0
+                    val tabRailCount = tabItems.size + when {
+                        !quickActions -> 0
+                        archiveActions -> 2
+                        else -> 1
+                    }
+                    val slotShape = RoundedCornerShape(percent = 50)
+                    // The two groups split to the two screen edges instead of one
+                    // shared bar, so each side keeps a symmetric, thumb-sized rail.
                     @Composable
-                    fun BarAction(
+                    fun RailSlot(
                         icon: androidx.compose.ui.graphics.vector.ImageVector,
                         description: String,
+                        modifier: Modifier = Modifier,
                         selected: Boolean = false,
                         onClick: () -> Unit
                     ) {
                         Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
+                            modifier = modifier
+                                .fillMaxWidth()
+                                .clip(slotShape)
                                 .background(
                                     if (selected) {
                                         MaterialTheme.colorScheme.secondaryContainer
                                     } else {
                                         Color.Transparent
-                                    },
-                                    CircleShape
+                                    }
                                 )
                                 .clickable { onClick() },
                             contentAlignment = Alignment.Center
@@ -2003,135 +2009,188 @@ fun KhoApp(
                             )
                         }
                     }
-                    FrostedBackdrop(
+                    Column(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
+                            .align(Alignment.CenterStart)
                             .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(bottom = 10.dp)
-                            .height(62.dp)
-                            .pointerInput(Unit) {
-                                var dragged = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = { dragged = 0f },
-                                    onDragEnd = {
-                                        if (dragged > 56.dp.toPx()) {
-                                            scope.launch { drawerState.open() }
-                                        }
-                                        dragged = 0f
-                                    },
-                                    onDragCancel = { dragged = 0f }
-                                ) { _, dragAmount ->
-                                    dragged += dragAmount
-                                }
-                            },
-                        tint = MaterialTheme.colorScheme.background,
-                        enabled = appearance.glassEffectEnabled,
-                        shape = RoundedCornerShape(percent = 50),
-                        backdrop = glassBackdropState,
-                        blurRadius = appearance.glassBlurDp.dp,
-                        tintAlpha = appearance.glassBackgroundAlpha
+                            .padding(start = 10.dp)
                     ) {
-                        Row(
+                        FrostedBackdrop(
                             modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                .width(56.dp)
+                                .height(56.dp * actionRailCount + railGap * (actionRailCount - 1) + 14.dp)
+                                .pointerInput(Unit) {
+                                    var dragged = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragged = 0f },
+                                        onDragEnd = {
+                                            if (dragged > 56.dp.toPx()) {
+                                                scope.launch { drawerState.open() }
+                                            }
+                                            dragged = 0f
+                                        },
+                                        onDragCancel = { dragged = 0f }
+                                    ) { _, dragAmount ->
+                                        dragged += dragAmount
+                                    }
+                                },
+                            tint = MaterialTheme.colorScheme.background,
+                            enabled = appearance.glassEffectEnabled,
+                            shape = RoundedCornerShape(percent = 50),
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp,
+                            tintAlpha = appearance.glassBackgroundAlpha
                         ) {
-                            BarAction(Icons.Default.Menu, "Mở menu") {
-                                scope.launch { drawerState.open() }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Transparent, CircleShape)
-                                    .pointerInput(tab) {
-                                        detectTapGestures(
-                                            onTap = {
-                                                tab = 6
-                                                productFilter = ProductFilter.ALL
-                                                recentOnly = false
-                                            },
-                                            onLongPress = {
-                                                if (tab == 0 || tab == 8) {
-                                                    filterDialogVisible = true
-                                                } else {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(railGap),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                RailSlot(
+                                    Icons.Default.Menu,
+                                    "Mở menu",
+                                    Modifier.weight(1f)
+                                ) { scope.launch { drawerState.open() } }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(slotShape)
+                                        .pointerInput(tab) {
+                                            detectTapGestures(
+                                                onTap = {
                                                     tab = 6
                                                     productFilter = ProductFilter.ALL
                                                     recentOnly = false
+                                                },
+                                                onLongPress = {
+                                                    if (tab == 0 || tab == 8) {
+                                                        filterDialogVisible = true
+                                                    } else {
+                                                        tab = 6
+                                                        productFilter = ProductFilter.ALL
+                                                        recentOnly = false
+                                                    }
                                                 }
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Search,
-                                    contentDescription = "Tìm sản phẩm",
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Transparent, CircleShape)
-                                    .clickable { tab = 5 },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                BadgedBox(
-                                    badge = {
-                                        if (unreadLowStockIds.isNotEmpty()) {
-                                            Badge { Text(unreadLowStockIds.size.toString()) }
-                                        }
-                                    }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        Icons.Default.Notifications,
-                                        contentDescription = "Thông báo và báo cáo",
+                                        Icons.Default.Search,
+                                        contentDescription = "Tìm sản phẩm",
                                         tint = MaterialTheme.colorScheme.onBackground,
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
-                            }
-                            if (quickActions) {
-                                BarAction(Icons.Default.QrCode2, "Mã QR") {
-                                    tab = 9
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(slotShape)
+                                        .clickable { tab = 5 },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadLowStockIds.isNotEmpty()) {
+                                                Badge { Text(unreadLowStockIds.size.toString()) }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Notifications,
+                                            contentDescription = "Thông báo và báo cáo",
+                                            tint = MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                                if (quickActions) {
+                                    RailSlot(
+                                        Icons.Default.QrCode2,
+                                        "Mã QR",
+                                        Modifier.weight(1f)
+                                    ) { tab = 9 }
                                 }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 6.dp)
-                                    .width(1.dp)
-                                    .height(26.dp)
-                                    .background(dividerColor)
-                            )
-                            tabItems.forEachIndexed { index, (title, icon) ->
-                                BarAction(
-                                    icon,
-                                    title,
-                                    selected = tab == index || (index == 0 && tab == 8)
-                                ) { selectTab(index) }
-                            }
-                            if (quickActions) {
-                                if (archiveActions) {
-                                    BarAction(Icons.Default.Edit, "Xóa sản phẩm đã chọn") {
-                                        if (selectedIds.isNotEmpty()) {
-                                            confirmBulkArchiveDelete = true
-                                        }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(end = 10.dp)
+                    ) {
+                        FrostedBackdrop(
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(56.dp * tabRailCount + railGap * (tabRailCount - 1) + 14.dp)
+                                .pointerInput(Unit) {
+                                    var dragged = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragged = 0f },
+                                        onDragEnd = {
+                                            if (dragged < -56.dp.toPx()) {
+                                                scope.launch { drawerState.open() }
+                                            }
+                                            dragged = 0f
+                                        },
+                                        onDragCancel = { dragged = 0f }
+                                    ) { _, dragAmount ->
+                                        dragged += dragAmount
                                     }
-                                    BarAction(Icons.Default.Restore, "Khôi phục sản phẩm đã chọn") {
-                                        if (selectedIds.isNotEmpty()) {
-                                            vm.reactivateProducts(selectedIds)
-                                            selectedArchivedProductIds = emptySet()
-                                            archivedSelectionMode = false
+                                },
+                            tint = MaterialTheme.colorScheme.background,
+                            enabled = appearance.glassEffectEnabled,
+                            shape = RoundedCornerShape(percent = 50),
+                            backdrop = glassBackdropState,
+                            blurRadius = appearance.glassBlurDp.dp,
+                            tintAlpha = appearance.glassBackgroundAlpha
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(railGap),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                tabItems.forEachIndexed { index, (title, icon) ->
+                                    RailSlot(
+                                        icon,
+                                        title,
+                                        Modifier.weight(1f),
+                                        selected = tab == index || (index == 0 && tab == 8)
+                                    ) { selectTab(index) }
+                                }
+                                if (quickActions) {
+                                    if (archiveActions) {
+                                        RailSlot(
+                                            Icons.Default.Edit,
+                                            "Xóa sản phẩm đã chọn",
+                                            Modifier.weight(1f)
+                                        ) {
+                                            if (selectedIds.isNotEmpty()) {
+                                                confirmBulkArchiveDelete = true
+                                            }
                                         }
-                                    }
-                                } else {
-                                    BarAction(Icons.Default.Add, "Thêm sản phẩm") {
-                                        vm.addDialog = true
+                                        RailSlot(
+                                            Icons.Default.Restore,
+                                            "Khôi phục sản phẩm đã chọn",
+                                            Modifier.weight(1f)
+                                        ) {
+                                            if (selectedIds.isNotEmpty()) {
+                                                vm.reactivateProducts(selectedIds)
+                                                selectedArchivedProductIds = emptySet()
+                                                archivedSelectionMode = false
+                                            }
+                                        }
+                                    } else {
+                                        RailSlot(
+                                            Icons.Default.Add,
+                                            "Thêm sản phẩm",
+                                            Modifier.weight(1f)
+                                        ) {
+                                            vm.addDialog = true
+                                        }
                                     }
                                 }
                             }
@@ -4171,7 +4230,7 @@ private fun Inventory(
                 state = gridState,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(
-                    bottom = if (isLandscape) 96.dp else 10.dp + BOTTOM_BAR_CLEARANCE
+                    bottom = if (isLandscape) 16.dp else 10.dp + BOTTOM_BAR_CLEARANCE
                 ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
