@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,6 +56,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.Canvas
@@ -182,6 +186,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
@@ -1798,7 +1803,22 @@ fun KhoApp(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 24.dp, vertical = 8.dp)
-                                .height(appearance.bottomTabHeightDp.dp),
+                                .height(appearance.bottomTabHeightDp.dp)
+                                .pointerInput(Unit) {
+                                    var dragged = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragged = 0f },
+                                        onDragEnd = {
+                                            if (dragged > 56.dp.toPx()) {
+                                                scope.launch { drawerState.open() }
+                                            }
+                                            dragged = 0f
+                                        },
+                                        onDragCancel = { dragged = 0f }
+                                    ) { _, dragAmount ->
+                                        dragged += dragAmount
+                                    }
+                                },
                             tint = MaterialTheme.colorScheme.background,
                             enabled = appearance.glassEffectEnabled,
                             shape = RoundedCornerShape(percent = 50),
@@ -1863,9 +1883,9 @@ fun KhoApp(
                     val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
                     Column(
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
+                            .align(Alignment.CenterEnd)
                             .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(start = 10.dp)
+                            .padding(end = 10.dp)
                     ) {
                         FrostedBackdrop(
                             modifier = Modifier
@@ -1874,7 +1894,22 @@ fun KhoApp(
                                     56.dp * tabItems.size +
                                         appearance.bottomTabSpacingDp.dp * (tabItems.size - 1) +
                                         14.dp
-                                ),
+                                )
+                                .pointerInput(Unit) {
+                                    var dragged = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragged = 0f },
+                                        onDragEnd = {
+                                            if (dragged < -56.dp.toPx()) {
+                                                scope.launch { drawerState.open() }
+                                            }
+                                            dragged = 0f
+                                        },
+                                        onDragCancel = { dragged = 0f }
+                                    ) { _, dragAmount ->
+                                        dragged += dragAmount
+                                    }
+                                },
                             tint = MaterialTheme.colorScheme.background,
                             enabled = appearance.glassEffectEnabled,
                             shape = RoundedCornerShape(percent = 50),
@@ -1935,9 +1970,9 @@ fun KhoApp(
                     }
                     Column(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
+                            .align(Alignment.CenterStart)
                             .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(top = 12.dp, end = 10.dp),
+                            .padding(start = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -2030,23 +2065,18 @@ fun KhoApp(
                     }
                 },
                 dismissButton = {
-                    Row {
-                        TextButton(onClick = {
-                            showSyncChooser = false
-                            menuSyncImportLauncher.launch(
-                                arrayOf(
-                                    MovementSync.MIME_TYPE,
-                                    "application/octet-stream",
-                                    "*/*"
-                                )
+                    TextButton(onClick = {
+                        showSyncChooser = false
+                        menuSyncImportLauncher.launch(
+                            arrayOf(
+                                MovementSync.MIME_TYPE,
+                                "application/octet-stream",
+                                "*/*"
                             )
-                        }) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null)
-                            Text(" Nhập tệp")
-                        }
-                        TextButton(onClick = { showSyncChooser = false }) {
-                            Text("Đóng")
-                        }
+                        )
+                    }) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null)
+                        Text(" Nhập tệp")
                     }
                 }
             )
@@ -3943,6 +3973,18 @@ private fun Inventory(
     var partiallyHidingProduct by remember { mutableStateOf<Product?>(null) }
     var expandedProductIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val lowStockCount = products.sumOf { product -> product.branches.count(::isLowStock) }
+    val landscapeCutout = WindowInsets.displayCutout.asPaddingValues()
+    val layoutDirection = LocalLayoutDirection.current
+    val sideStart = if (isLandscape) {
+        landscapeCutout.calculateStartPadding(layoutDirection) + 74.dp
+    } else {
+        12.dp
+    }
+    val sideEnd = if (isLandscape) {
+        landscapeCutout.calculateEndPadding(layoutDirection) + 74.dp
+    } else {
+        12.dp
+    }
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
@@ -3950,8 +3992,8 @@ private fun Inventory(
     ) {
     Column(
         Modifier.fillMaxSize().padding(
-            start = if (isLandscape) 84.dp else 12.dp,
-            end = if (isLandscape) 84.dp else 12.dp,
+            start = sideStart,
+            end = sideEnd,
             top = if (isLandscape) 4.dp else 6.dp,
             bottom = 6.dp
         )
