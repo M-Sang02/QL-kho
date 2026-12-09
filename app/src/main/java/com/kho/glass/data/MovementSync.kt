@@ -43,7 +43,9 @@ object MovementSync {
 
     // Only plain stock-delta movements sync; archive/delete bookkeeping is
     // device-local and would leave stock and archived stock out of step.
-    val SYNCABLE_TYPES = setOf("RECEIVE", "SALE", "CANCEL_SALE", "RESTORE")
+    // OPENING travels too, but is applied only for units created during the
+    // import (a unit that already exists locally has its own baseline).
+    val SYNCABLE_TYPES = setOf("OPENING", "RECEIVE", "SALE", "CANCEL_SALE", "RESTORE")
 
     private const val MANIFEST_VERSION = 1
     private const val MAX_MOVEMENTS = 20_000

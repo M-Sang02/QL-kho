@@ -148,6 +148,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -301,6 +302,18 @@ fun KhoApp(
     val application = context.applicationContext as Application
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val landscapeCutout = WindowInsets.displayCutout.asPaddingValues()
+    val layoutDirection = LocalLayoutDirection.current
+    val landscapeSideStart = if (isLandscape) {
+        landscapeCutout.calculateStartPadding(layoutDirection) + 74.dp
+    } else {
+        0.dp
+    }
+    val landscapeSideEnd = if (isLandscape) {
+        landscapeCutout.calculateEndPadding(layoutDirection) + 74.dp
+    } else {
+        0.dp
+    }
     val preferences = remember(context) {
         context.getSharedPreferences("kho-glass-preferences", Context.MODE_PRIVATE).also {
             if (!it.getBoolean("glass_effect_default_off_migrated", false)) {
@@ -411,6 +424,24 @@ fun KhoApp(
             preferences.getStringSet("${warehousePreferencesPrefix}unread_low_stock_ids", emptySet())
                 .orEmpty().toSet()
         )
+    }
+    var lowStockNotificationsEnabled by remember(preferences) {
+        mutableStateOf(preferences.getBoolean("low_stock_notifications_enabled", true))
+    }
+    LaunchedEffect(lowStockNotificationsEnabled) {
+        preferences.edit()
+            .putBoolean("low_stock_notifications_enabled", lowStockNotificationsEnabled)
+            .apply()
+    }
+    var syncAutoCreateMissing by remember(preferences) {
+        mutableStateOf(
+            preferences.getBoolean(KhoViewModel.SYNC_AUTO_CREATE_KEY, false)
+        )
+    }
+    LaunchedEffect(syncAutoCreateMissing) {
+        preferences.edit()
+            .putBoolean(KhoViewModel.SYNC_AUTO_CREATE_KEY, syncAutoCreateMissing)
+            .apply()
     }
     var fabX by remember(preferences, selectedWarehouseId) {
         mutableFloatStateOf(
@@ -646,7 +677,7 @@ fun KhoApp(
     val menuSyncImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) vm.importSyncFile(uri)
+        if (uri != null) vm.importSyncFile(uri, syncAutoCreateMissing)
     }
 
     fun openProductFilter(filter: ProductFilter) {
@@ -733,14 +764,22 @@ fun KhoApp(
             .apply()
     }
 
-    LaunchedEffect(productsLoaded, currentLowStockLevels) {
+    LaunchedEffect(productsLoaded, currentLowStockLevels, lowStockNotificationsEnabled) {
         if (productsLoaded) {
             val active = currentLowStockLevels
-            val changedSinceRead = active.filter { (id, stock) ->
-                val previous = knownLowStockLevels[id]
-                previous == null || stock < previous
-            }.keys
-            val unread = (unreadLowStockIds + changedSinceRead) intersect active.keys
+            val changedSinceRead = if (lowStockNotificationsEnabled) {
+                active.filter { (id, stock) ->
+                    val previous = knownLowStockLevels[id]
+                    previous == null || stock < previous
+                }.keys
+            } else {
+                emptySet()
+            }
+            val unread = if (lowStockNotificationsEnabled) {
+                (unreadLowStockIds + changedSinceRead) intersect active.keys
+            } else {
+                emptySet()
+            }
             knownLowStockLevels = active
             unreadLowStockIds = unread
             preferences.edit()
@@ -1187,7 +1226,8 @@ fun KhoApp(
                     targetState = tab,
                     modifier = Modifier
                         .fillMaxSize()
-                        .captureBackdrop(glassBackdropState, appearance.glassEffectEnabled),
+                        .captureBackdrop(glassBackdropState, appearance.glassEffectEnabled)
+                        .padding(start = landscapeSideStart, end = landscapeSideEnd),
                     transitionSpec = {
                         if (targetState >= initialState) {
                             (slideInHorizontally(tween(220)) { width -> width / 5 } + fadeIn(tween(180))) togetherWith
@@ -1351,8 +1391,12 @@ fun KhoApp(
                         onBackupMessage = { vm.message = it },
                         onImport = vm::importInventory,
                         onExportSyncFile = vm::exportSyncFile,
-                        onImportSyncFile = vm::importSyncFile,
-                        onDeleteAllProducts = vm::permanentlyDeleteAllProducts
+                        onImportSyncFile = { uri -> vm.importSyncFile(uri, syncAutoCreateMissing) },
+                        onDeleteAllProducts = vm::permanentlyDeleteAllProducts,
+                        lowStockNotificationsEnabled = lowStockNotificationsEnabled,
+                        onLowStockNotificationsChange = { lowStockNotificationsEnabled = it },
+                        syncAutoCreateMissing = syncAutoCreateMissing,
+                        onSyncAutoCreateMissingChange = { syncAutoCreateMissing = it }
                     )
                     6 -> SearchScreen(
                         products = products,
@@ -1972,45 +2016,110 @@ fun KhoApp(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(start = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .padding(start = 10.dp)
                     ) {
-                        LandscapeGlassButton(
-                            appearance = appearance,
+                        FrostedBackdrop(
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(
+                                    56.dp * 3 +
+                                        appearance.bottomTabSpacingDp.dp * 2 +
+                                        14.dp
+                                )
+                                .pointerInput(Unit) {
+                                    var dragged = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragged = 0f },
+                                        onDragEnd = {
+                                            if (dragged > 56.dp.toPx()) {
+                                                scope.launch { drawerState.open() }
+                                            }
+                                            dragged = 0f
+                                        },
+                                        onDragCancel = { dragged = 0f }
+                                    ) { _, dragAmount ->
+                                        dragged += dragAmount
+                                    }
+                                },
+                            tint = MaterialTheme.colorScheme.background,
+                            enabled = appearance.glassEffectEnabled,
+                            shape = RoundedCornerShape(percent = 50),
                             backdrop = glassBackdropState,
-                            icon = Icons.Default.Menu,
-                            contentDescription = "Mở menu",
-                            onClick = { scope.launch { drawerState.open() } }
-                        )
-                        LandscapeGlassButton(
-                            appearance = appearance,
-                            backdrop = glassBackdropState,
-                            icon = Icons.Default.Search,
-                            contentDescription = "Tìm sản phẩm",
-                            onLongPress = {
-                                if (tab == 0 || tab == 8) {
-                                    filterDialogVisible = true
-                                } else {
-                                    tab = 6
-                                    productFilter = ProductFilter.ALL
-                                    recentOnly = false
+                            blurRadius = appearance.glassBlurDp.dp,
+                            tintAlpha = appearance.glassBackgroundAlpha
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(
+                                    appearance.bottomTabSpacingDp.dp
+                                ),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                        .clickable { scope.launch { drawerState.open() } },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Menu,
+                                        contentDescription = "Mở menu",
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.size(24.dp)
+                                    )
                                 }
-                            },
-                            onClick = {
-                                tab = 6
-                                productFilter = ProductFilter.ALL
-                                recentOnly = false
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                        .pointerInput(tab) {
+                                            detectTapGestures(
+                                                onTap = {
+                                                    tab = 6
+                                                    productFilter = ProductFilter.ALL
+                                                    recentOnly = false
+                                                },
+                                                onLongPress = {
+                                                    if (tab == 0 || tab == 8) {
+                                                        filterDialogVisible = true
+                                                    } else {
+                                                        tab = 6
+                                                        productFilter = ProductFilter.ALL
+                                                        recentOnly = false
+                                                    }
+                                                }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = "Tìm sản phẩm",
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                        .clickable { tab = 5 },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadLowStockIds.isNotEmpty()) {
+                                                Badge {
+                                                    Text(unreadLowStockIds.size.toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Notifications,
+                                            contentDescription = "Thông báo và báo cáo",
+                                            tint = MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
                             }
-                        )
-                        LandscapeGlassButton(
-                            appearance = appearance,
-                            backdrop = glassBackdropState,
-                            icon = Icons.Default.Notifications,
-                            contentDescription = "Thông báo và báo cáo",
-                            badgeCount = unreadLowStockIds.size,
-                            onClick = { tab = 5 }
-                        )
+                        }
                     }
                 }
             }
@@ -2065,18 +2174,21 @@ fun KhoApp(
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = {
-                        showSyncChooser = false
-                        menuSyncImportLauncher.launch(
-                            arrayOf(
-                                MovementSync.MIME_TYPE,
-                                "application/octet-stream",
-                                "*/*"
+                    Row {
+                        TextButton(onClick = {
+                            showSyncChooser = false
+                            menuSyncImportLauncher.launch(
+                                arrayOf(
+                                    MovementSync.MIME_TYPE,
+                                    "application/octet-stream",
+                                    "*/*"
+                                )
                             )
-                        )
-                    }) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null)
-                        Text(" Nhập tệp")
+                        }) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null)
+                            Text(" Nhập tệp")
+                        }
+                        TextButton(onClick = { showSyncChooser = false }) { Text("Đóng") }
                     }
                 }
             )
@@ -2085,6 +2197,7 @@ fun KhoApp(
         val syncRequest = vm.syncImportRequest
         if (syncRequest != null) {
             val missing = syncRequest.missingUnits
+            var syncDontAskAgain by remember(syncRequest) { mutableStateOf(false) }
             GlassAlertDialog(
                 onDismissRequest = { vm.dismissSyncImport() },
                 title = {
@@ -2110,10 +2223,30 @@ fun KhoApp(
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { syncDontAskAgain = !syncDontAskAgain },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = syncDontAskAgain,
+                                onCheckedChange = { syncDontAskAgain = it }
+                            )
+                            Text(
+                                "Không nhắc lại (có thể bật lại trong Cài đặt nâng cao)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { vm.confirmSyncImport() }) {
+                    TextButton(
+                        onClick = {
+                            if (syncDontAskAgain) syncAutoCreateMissing = true
+                            vm.confirmSyncImport(dontAskAgain = syncDontAskAgain)
+                        }
+                    ) {
                         Text("Tạo & áp dụng")
                     }
                 },
@@ -3488,54 +3621,6 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LandscapeGlassButton(
-    appearance: AppAppearance,
-    backdrop: BackdropGlassState,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    badgeCount: Int = 0,
-    onLongPress: (() -> Unit)? = null,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .size(56.dp)
-            .clip(CircleShape)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongPress ?: onClick
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        FrostedBackdrop(
-            modifier = Modifier.fillMaxSize(),
-            tint = MaterialTheme.colorScheme.background,
-            enabled = appearance.glassEffectEnabled,
-            shape = CircleShape,
-            backdrop = backdrop,
-            blurRadius = appearance.glassBlurDp.dp,
-            tintAlpha = appearance.glassBackgroundAlpha
-        ) {
-            BadgedBox(
-                badge = {
-                    if (badgeCount > 0) {
-                        Badge { Text(badgeCount.toString()) }
-                    }
-                }
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = contentDescription,
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-    }
-}
-
 private fun stockMovementTitle(type: String): String =
     if (type.startsWith(MovementSync.MOVEMENT_PREFIX)) {
         stockMovementTitle(type.removePrefix(MovementSync.MOVEMENT_PREFIX)) + " (đồng bộ)"
@@ -3973,18 +4058,6 @@ private fun Inventory(
     var partiallyHidingProduct by remember { mutableStateOf<Product?>(null) }
     var expandedProductIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val lowStockCount = products.sumOf { product -> product.branches.count(::isLowStock) }
-    val landscapeCutout = WindowInsets.displayCutout.asPaddingValues()
-    val layoutDirection = LocalLayoutDirection.current
-    val sideStart = if (isLandscape) {
-        landscapeCutout.calculateStartPadding(layoutDirection) + 74.dp
-    } else {
-        12.dp
-    }
-    val sideEnd = if (isLandscape) {
-        landscapeCutout.calculateEndPadding(layoutDirection) + 74.dp
-    } else {
-        12.dp
-    }
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
@@ -3992,8 +4065,8 @@ private fun Inventory(
     ) {
     Column(
         Modifier.fillMaxSize().padding(
-            start = sideStart,
-            end = sideEnd,
+            start = 12.dp,
+            end = 12.dp,
             top = if (isLandscape) 4.dp else 6.dp,
             bottom = 6.dp
         )
@@ -5827,7 +5900,11 @@ private fun SettingsScreen(
     onImport: (List<InventoryImportDecision>) -> Unit,
     onExportSyncFile: (Uri) -> Unit,
     onImportSyncFile: (Uri) -> Unit,
-    onDeleteAllProducts: () -> Unit
+    onDeleteAllProducts: () -> Unit,
+    lowStockNotificationsEnabled: Boolean,
+    onLowStockNotificationsChange: (Boolean) -> Unit,
+    syncAutoCreateMissing: Boolean,
+    onSyncAutoCreateMissingChange: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -6587,6 +6664,35 @@ private fun SettingsScreen(
                     Icon(Icons.Default.DeleteForever, contentDescription = null)
                     Text("  Cài đặt nâng cao", style = MaterialTheme.typography.titleMedium)
                 }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Thông báo sản phẩm sắp hết")
+                        Text(
+                            "Khi tắt, ứng dụng không thêm huy hiệu hay cảnh báo mới",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = lowStockNotificationsEnabled,
+                        onCheckedChange = onLowStockNotificationsChange
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Tự tạo sản phẩm khi nhập tệp đồng bộ")
+                        Text(
+                            "Bỏ qua bước hỏi khi tệp có sản phẩm/đơn vị chưa tồn tại ở máy này",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = syncAutoCreateMissing,
+                        onCheckedChange = onSyncAutoCreateMissingChange
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
                     "Xóa toàn bộ sản phẩm khỏi danh sách kho. Lịch sử xuất nhập và đơn hàng cũ vẫn được giữ."
                 )

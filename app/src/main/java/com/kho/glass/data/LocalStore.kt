@@ -1606,6 +1606,7 @@ class LocalStore(
                     it.type in MovementSync.SYNCABLE_TYPES
             }
             .sortedBy { it.happenedAt }
+        val createdBranchIds = mutableSetOf<String>()
         if (createMissingUnits && relevant.isNotEmpty()) {
             relevant.groupBy { syncUnitKey(it.productName, it.unitName) }
                 .forEach { (_, changes) ->
@@ -1643,6 +1644,7 @@ class LocalStore(
                         lowStockThreshold = if (unitType == UnitType.WEIGHT) 10.0 else 2.0
                     )
                     dao.insertBranch(branch)
+                    createdBranchIds += branch.id
                     if (opening > 0.0) {
                         val batchId = UUID.randomUUID().toString()
                         dao.insertBatch(
@@ -1690,6 +1692,10 @@ class LocalStore(
             }
             if (product == null || branch == null) {
                 unmatched++
+                return@forEach
+            }
+            if (entry.type == "OPENING" && branch.id !in createdBranchIds) {
+                skipped++
                 return@forEach
             }
             if (

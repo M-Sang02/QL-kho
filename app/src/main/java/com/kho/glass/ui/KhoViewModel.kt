@@ -290,24 +290,31 @@ class KhoViewModel(
         }
     }
 
-    fun importSyncFile(uri: Uri) = performAction {
+    fun importSyncFile(uri: Uri, autoCreateMissing: Boolean = false) = performAction {
         val (entries, missing) = withContext(Dispatchers.IO) {
             val parsed = MovementSync.read(getApplication<Application>(), uri)
             parsed to store.missingSyncUnits(parsed)
         }
-        if (missing.isEmpty()) {
+        if (missing.isEmpty() || autoCreateMissing) {
             val result = withContext(Dispatchers.IO) {
-                store.applySyncedMovements(entries)
+                store.applySyncedMovements(entries, createMissingUnits = autoCreateMissing)
             }
-            message = syncResultMessage(result)
+            message = syncResultMessage(result) + if (missing.isNotEmpty() && autoCreateMissing) {
+                " Đã tự tạo ${missing.size} sản phẩm/đơn vị mới."
+            } else {
+                ""
+            }
         } else {
             syncImportRequest = SyncImportRequest(entries = entries, missingUnits = missing)
         }
     }
 
-    fun confirmSyncImport() = performAction {
+    fun confirmSyncImport(dontAskAgain: Boolean) = performAction {
         val request = syncImportRequest ?: return@performAction
         syncImportRequest = null
+        if (dontAskAgain) {
+            syncPreferences().edit().putBoolean(SYNC_AUTO_CREATE_KEY, true).apply()
+        }
         val result = withContext(Dispatchers.IO) {
             store.applySyncedMovements(request.entries, createMissingUnits = true)
         }
@@ -319,6 +326,9 @@ class KhoViewModel(
         message = "Đã bỏ qua nhập tệp đồng bộ."
     }
 
+    private fun syncPreferences() = getApplication<Application>()
+        .getSharedPreferences(SYNC_PREFERENCES, android.content.Context.MODE_PRIVATE)
+
     private fun syncResultMessage(result: SyncApplyResult): String = buildString {
         append("Đã áp dụng ${result.applied} thay đổi đồng bộ")
         if (result.skipped > 0) append(", bỏ qua ${result.skipped}")
@@ -326,6 +336,9 @@ class KhoViewModel(
             append(", không khớp ${result.unmatched} thay đổi (thiếu sản phẩm/đơn vị)")
         }
         append(".")
+        if (result.applied == 0 && result.skipped > 0) {
+            append(" Tệp có thể đã được nhập trước đó, hoặc được nhập lại trên chính máy đã xuất.")
+        }
     }
 
     fun receiveStock(branchId: String, quantity: String, unitCost: String) = performAction {
@@ -486,6 +499,11 @@ class KhoViewModel(
                 message = "Không lưu được dữ liệu trên thiết bị: ${error.localizedMessage ?: "lỗi cơ sở dữ liệu"}"
             }
         }
+    }
+
+    companion object {
+        const val SYNC_PREFERENCES = "kho-glass-preferences"
+        const val SYNC_AUTO_CREATE_KEY = "sync_auto_create_missing"
     }
 }
 
