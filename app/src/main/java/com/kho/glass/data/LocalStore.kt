@@ -210,6 +210,17 @@ interface KhoDao {
     @Query("SELECT * FROM stock_movements WHERE id = :movementId LIMIT 1")
     suspend fun getMovement(movementId: String): StockMovementRecord?
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM stock_movements WHERE branchId = :branchId " +
+            "AND referenceId = :productId AND type = 'SYNC_PARTIAL_DELETE' " +
+            "AND happenedAt > :happenedAt)"
+    )
+    suspend fun hasLaterSyncedPartialDelete(
+        branchId: String,
+        productId: String,
+        happenedAt: Long
+    ): Boolean
+
     @Query("SELECT * FROM sales_orders")
     suspend fun getAllOrders(): List<SalesOrderRecord>
 
@@ -433,7 +444,7 @@ interface KhoDao {
 
     @Query(
         "UPDATE stock_movements SET type = :newType WHERE " +
-            "type IN ('ARCHIVE_STOCK', 'RESTORE_ARCHIVE', 'HIDE_PRODUCT', 'PARTIAL_HIDE') AND " +
+            "type IN ('ARCHIVE_STOCK', 'RESTORE_ARCHIVE', 'HIDE_PRODUCT') AND " +
             "(referenceId = :productId OR referenceId LIKE :archivePrefix)"
     )
     suspend fun updateArchiveMovementType(
@@ -834,8 +845,26 @@ class LocalStore(
                     else localProduct?.additionalImagePaths ?: "[]"
                 )
             }
+            val partialRestoreIdsAlreadyCounted = snapshot.movements
+                .filter { it.type == "PARTIAL_RESTORE" || it.type == "SYNC_PARTIAL_RESTORE" }
+                .filter { restore ->
+                    snapshot.movements.any { movement ->
+                        movement.branchId == restore.branchId &&
+                            movement.happenedAt == restore.happenedAt &&
+                            movement.quantityDelta == restore.quantityDelta &&
+                            movement.type in setOf("UNHIDE_STOCK", "SYNC_UNHIDE_STOCK")
+                    }
+                }
+                .mapTo(HashSet()) { it.id }
             val movementTotals = snapshot.movements
-                .filterNot { it.type == "DELETE_PRODUCT" }
+                .filterNot {
+                    it.type == "DELETE_PRODUCT" ||
+                        it.type == "PARTIAL_HIDE" ||
+                        it.type == "SYNC_PARTIAL_HIDE" ||
+                        it.type == "PARTIAL_DELETE" ||
+                        it.type == "SYNC_PARTIAL_DELETE" ||
+                        it.id in partialRestoreIdsAlreadyCounted
+                }
                 .groupBy { it.branchId }
                 .mapValues { (_, movements) -> movements.sumOf { it.quantityDelta } }
             val mergedBranches = snapshot.branches.map { branch ->
@@ -859,7 +888,7 @@ class LocalStore(
             }.toMutableMap()
             val nonSaleDeductions = snapshot.movements
                 .filter {
-                    it.type in setOf("PARTIAL_HIDE", "ARCHIVE_STOCK", "RESTORE_ARCHIVE", "UNHIDE_STOCK") ||
+                    it.type in setOf("ARCHIVE_STOCK", "RESTORE_ARCHIVE") ||
                         it.type == "DELETE_STOCK" ||
                         (it.type == "RESTORE" && it.quantityDelta < 0.0)
                 }
@@ -933,6 +962,9 @@ class LocalStore(
     )
 
     companion object {
+        const val DEFAULT_ARCHIVED_RETENTION_DAYS = 30
+        const val ARCHIVED_RETENTION_DAYS_KEY = "archived_retention_days"
+
         private fun databaseName(userId: String, warehouseId: String): String {
             val userKey = UUID.nameUUIDFromBytes(userId.toByteArray())
             return if (warehouseId == "default") {
@@ -1178,6 +1210,25 @@ class LocalStore(
         productIds.distinct().forEach { permanentlyDeleteProduct(it) }
     }
 
+    suspend fun deleteArchivedProducts(productIds: List<String>): List<String> =
+        database.withTransaction {
+            val dao = database.dao()
+            val fullyHiddenProductIds = mutableListOf<String>()
+            val now = System.currentTimeMillis()
+            productIds.distinct().forEach { productId ->
+                val product = dao.getProduct(productId) ?: return@forEach
+                if (product.permanentlyDeleted) return@forEach
+                val branches = dao.getProductBranches(productId)
+                if (product.active) {
+                    deletePartialArchivedStockInTransaction(dao, product, branches, now)
+                } else {
+                    dao.permanentlyDeleteProduct(productId, now)
+                    fullyHiddenProductIds += productId
+                }
+            }
+            fullyHiddenProductIds
+        }
+
     suspend fun undoPermanentlyDeletedProducts(productIds: List<String>) {
         database.withTransaction {
             val dao = database.dao()
@@ -1341,7 +1392,9 @@ class LocalStore(
         }
     }
 
-    suspend fun deleteExpiredArchivedProducts(): Int {
+    suspend fun deleteExpiredArchivedProducts(
+        retentionDays: Int = DEFAULT_ARCHIVED_RETENTION_DAYS
+    ): Int {
         val today = Calendar.getInstance().apply {
             timeInMillis = System.currentTimeMillis()
             set(Calendar.HOUR_OF_DAY, 0)
@@ -1350,19 +1403,63 @@ class LocalStore(
             set(Calendar.MILLISECOND, 0)
         }
         val cutoff = (today.clone() as Calendar).apply {
-            add(Calendar.DAY_OF_YEAR, -30)
+            add(Calendar.DAY_OF_YEAR, -retentionDays.coerceIn(1, 3650))
             add(Calendar.DAY_OF_YEAR, 1)
             add(Calendar.MILLISECOND, -1)
         }.timeInMillis
-        val expiredProductIds = database.dao().getExpiredArchivedProducts(cutoff).map { it.id }
-        if (expiredProductIds.isNotEmpty()) {
-            permanentlyDeleteProducts(expiredProductIds)
-            finalizePermanentDeletion(expiredProductIds)
+        val expiredProducts = database.dao().getExpiredArchivedProducts(cutoff)
+        val fullyHiddenExpiredIds = mutableListOf<String>()
+        val partiallyHiddenExpiredIds = mutableListOf<String>()
+        database.withTransaction {
+            val dao = database.dao()
+            expiredProducts.forEach { candidate ->
+                val product = dao.getProduct(candidate.id) ?: return@forEach
+                val archivedAt = product.archivedAt ?: return@forEach
+                if (product.permanentlyDeleted || archivedAt > cutoff) return@forEach
+                val branches = dao.getProductBranches(product.id)
+                if (product.active) {
+                    if (deletePartialArchivedStockInTransaction(dao, product, branches, System.currentTimeMillis())) {
+                        partiallyHiddenExpiredIds += product.id
+                    }
+                } else {
+                    dao.permanentlyDeleteProduct(product.id, System.currentTimeMillis())
+                    fullyHiddenExpiredIds += product.id
+                }
+            }
         }
+        finalizePermanentDeletion(fullyHiddenExpiredIds)
         val pendingCutoff = System.currentTimeMillis() - 5_000L
         val pendingDeleteIds = database.dao().getExpiredPendingDeletionIds(pendingCutoff)
         finalizePermanentDeletion(pendingDeleteIds)
-        return expiredProductIds.size + pendingDeleteIds.size
+        return fullyHiddenExpiredIds.size + partiallyHiddenExpiredIds.size + pendingDeleteIds.size
+    }
+
+    private suspend fun deletePartialArchivedStockInTransaction(
+        dao: KhoDao,
+        product: ProductRecord,
+        branches: List<UnitBranchRecord>,
+        happenedAt: Long
+    ): Boolean {
+        var deletedAny = false
+        branches.forEach { branch ->
+            val quantity = branch.archivedStock
+            if (quantity <= 0.0) return@forEach
+            dao.adjustArchivedStock(branch.id, -quantity)
+            dao.insertMovement(
+                StockMovementRecord(
+                    id = UUID.randomUUID().toString(),
+                    branchId = branch.id,
+                    type = "PARTIAL_DELETE",
+                    quantityDelta = -quantity,
+                    happenedAt = happenedAt,
+                    referenceId = product.id,
+                    syncStatus = "PENDING"
+                )
+            )
+            deletedAny = true
+        }
+        if (deletedAny) dao.updateArchivedAt(product.id, null)
+        return deletedAny
     }
 
     private suspend fun recordArchiveMovement(
@@ -1909,7 +2006,8 @@ class LocalStore(
                         it.quantityDelta.isFinite() &&
                         it.quantityDelta != 0.0 &&
                         it.type in MovementSync.SYNCABLE_TYPES &&
-                        it.type !in MovementSync.PRODUCT_ACTION_TYPES
+                        it.type !in MovementSync.PRODUCT_ACTION_TYPES &&
+                        it.type != "PARTIAL_DELETE"
                 }
                 .mapNotNull { entry ->
                     if (!seen.add(syncUnitKey(entry.productName, entry.unitName))) {
@@ -1955,8 +2053,11 @@ class LocalStore(
             }
             .sortedBy { it.happenedAt }
         val createdBranchIds = mutableSetOf<String>()
-        if (createMissingUnits && relevant.any { it.type !in MovementSync.PRODUCT_ACTION_TYPES }) {
-            relevant.filter { it.type !in MovementSync.PRODUCT_ACTION_TYPES }
+        val unitCreatingChanges = relevant.filter {
+            it.type !in MovementSync.PRODUCT_ACTION_TYPES && it.type != "PARTIAL_DELETE"
+        }
+        if (createMissingUnits && unitCreatingChanges.isNotEmpty()) {
+            unitCreatingChanges
                 .groupBy { syncUnitKey(it.productName, it.unitName) }
                 .forEach { (_, changes) ->
                     val first = changes.first()
@@ -2090,8 +2191,8 @@ class LocalStore(
                 unmatched++
                 return@forEach
             }
-            if (entry.type == "PARTIAL_HIDE" || entry.type == "PARTIAL_RESTORE") {
-                val quantity = if (entry.type == "PARTIAL_HIDE") -delta else delta
+            if (entry.type in setOf("PARTIAL_HIDE", "PARTIAL_RESTORE", "PARTIAL_DELETE")) {
+                val quantity = if (entry.type in setOf("PARTIAL_HIDE", "PARTIAL_DELETE")) -delta else delta
                 if (quantity <= 0.0 || branch.unitType != entry.unitType ||
                     (branch.unitType == UnitType.PIECE.name && quantity % 1.0 != 0.0)
                 ) {
@@ -2099,6 +2200,10 @@ class LocalStore(
                     return@forEach
                 }
                 if (entry.type == "PARTIAL_HIDE") {
+                    if (dao.hasLaterSyncedPartialDelete(branch.id, product.id, entry.happenedAt)) {
+                        skipped++
+                        return@forEach
+                    }
                     if (quantity > branch.stock) {
                         skipped++
                         return@forEach
@@ -2112,7 +2217,7 @@ class LocalStore(
                         product.archivedAt?.takeIf { archiveDayStart(it) == dayStart } ?: dayStart
                     )
                     recordArchiveMovement(dao, product.id, branch.id, quantity, entry.happenedAt, dayStart)
-                } else {
+                } else if (entry.type == "PARTIAL_RESTORE") {
                     if (quantity > branch.archivedStock) {
                         skipped++
                         return@forEach
@@ -2136,6 +2241,13 @@ class LocalStore(
                         "RESTORE_ARCHIVE"
                     )
                     val stillArchived = dao.getProductBranches(product.id).any { it.archivedStock > 0.0 }
+                    if (!stillArchived) dao.updateArchivedAt(product.id, null)
+                } else {
+                    val removed = minOf(quantity, branch.archivedStock)
+                    if (removed > 0.0) dao.adjustArchivedStock(branch.id, -removed)
+                    val stillArchived = dao.getProductBranches(product.id).any {
+                        it.archivedStock > 0.0
+                    }
                     if (!stillArchived) dao.updateArchivedAt(product.id, null)
                 }
                 dao.insertMovement(

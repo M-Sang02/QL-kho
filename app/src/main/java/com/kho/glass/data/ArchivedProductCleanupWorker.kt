@@ -19,8 +19,15 @@ class ArchivedProductCleanupWorker(
         val userId = inputData.getString(KEY_USER_ID) ?: return Result.failure()
         val warehouseId = inputData.getString(KEY_WAREHOUSE_ID) ?: return Result.failure()
         return try {
+            val retentionDays = applicationContext.getSharedPreferences(
+                "kho-glass-preferences",
+                Context.MODE_PRIVATE
+            ).getInt(
+                LocalStore.ARCHIVED_RETENTION_DAYS_KEY,
+                LocalStore.DEFAULT_ARCHIVED_RETENTION_DAYS
+            ).coerceIn(1, 3650)
             val deleted = LocalStore(applicationContext, userId, warehouseId)
-                .deleteExpiredArchivedProducts()
+                .deleteExpiredArchivedProducts(retentionDays)
             val accountUid = inputData.getString(KEY_ACCOUNT_UID).orEmpty()
             if (deleted > 0 && accountUid.isNotBlank()) {
                 PocketBaseWarehouseSync.schedule(

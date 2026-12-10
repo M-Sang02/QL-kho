@@ -78,8 +78,15 @@ class KhoViewModel(
         viewModelScope.launch {
             kotlinx.coroutines.yield()
             try {
-                if (store.deleteExpiredArchivedProducts() > 0) {
-                    message = "Đã tự động xóa sản phẩm ẩn quá 30 ngày và ảnh liên quan."
+                val retentionDays = application.getSharedPreferences(
+                    SYNC_PREFERENCES,
+                    android.content.Context.MODE_PRIVATE
+                ).getInt(
+                    LocalStore.ARCHIVED_RETENTION_DAYS_KEY,
+                    LocalStore.DEFAULT_ARCHIVED_RETENTION_DAYS
+                ).coerceIn(1, 3650)
+                if (store.deleteExpiredArchivedProducts(retentionDays) > 0) {
+                    message = "Đã tự động dọn hàng đã ẩn quá $retentionDays ngày."
                     accountUid?.let {
                         PocketBaseWarehouseSync.schedule(
                             application,
@@ -250,6 +257,51 @@ class KhoViewModel(
             }
         }
         message = "Đã xóa khỏi danh sách. Có thể hoàn tác trong 5 giây."
+    }
+
+    fun deleteArchivedProductsWithUndo(
+        productIds: List<String>,
+        onUndoableProducts: (List<String>) -> Unit
+    ) = performAction {
+        val ids = productIds.distinct()
+        if (ids.isEmpty()) return@performAction
+        val undoableIds = store.deleteArchivedProducts(ids)
+        onUndoableProducts(undoableIds)
+        if (undoableIds.isNotEmpty()) {
+            val token = UUID.randomUUID().toString()
+            undoableIds.forEach { pendingDeleteTokens[it] = token }
+            pendingDeleteJobs[token]?.cancel()
+            pendingDeleteJobs[token] = viewModelScope.launch {
+                delay(5_000L)
+                try {
+                    store.finalizePermanentDeletion(undoableIds)
+                    undoableIds.forEach { pendingDeleteTokens.remove(it, token) }
+                    pendingDeleteJobs.remove(token)
+                    accountUid?.let {
+                        PocketBaseWarehouseSync.schedule(
+                            getApplication<Application>(), it, storeUserId,
+                            localWarehouseId, remoteWarehouseId
+                        )
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: IOException) {
+                    message = "Không dọn được ảnh đã xóa: ${error.localizedMessage ?: "lỗi tệp"}"
+                } catch (error: SQLiteException) {
+                    message = "Không lưu được dữ liệu xóa: ${error.localizedMessage ?: "lỗi cơ sở dữ liệu"}"
+                } catch (error: IllegalStateException) {
+                    message = "Không hoàn tất xóa sản phẩm: ${error.localizedMessage ?: "lỗi dữ liệu"}"
+                } finally {
+                    undoableIds.forEach { pendingDeleteTokens.remove(it, token) }
+                    pendingDeleteJobs.remove(token)
+                }
+            }
+        }
+        message = if (undoableIds.size == ids.size) {
+            "Đã xóa sản phẩm ẩn; có thể hoàn tác trong 5 giây."
+        } else {
+            "Đã xóa phần tồn đang ẩn; số lượng còn trong kho được giữ nguyên."
+        }
     }
 
     fun undoPermanentlyDeletedProducts(productIds: List<String>) = performAction {

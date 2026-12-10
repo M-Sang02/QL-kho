@@ -23,10 +23,13 @@ data class SettingsQrAccount(
 data class SettingsBackupData(
     val warehouseName: String,
     val settings: Map<String, String>,
-    val qrAccounts: List<SettingsQrAccount>
+    val qrAccounts: List<SettingsQrAccount>,
+    val fileType: String = SettingsBackup.FILE_TYPE_SETTINGS
 )
 
 object SettingsBackup {
+    const val FILE_TYPE_SETTINGS = "qlkho_settings"
+    const val FILE_TYPE_WAREHOUSE = "ql_kho"
     private const val FORMAT_VERSION = 1
     private const val MAX_BYTES = 25 * 1024 * 1024
 
@@ -39,7 +42,8 @@ object SettingsBackup {
         destination: Uri,
         warehouseName: String,
         settings: Map<String, String>,
-        qrAccounts: List<SettingsQrAccount>
+        qrAccounts: List<SettingsQrAccount>,
+        fileType: String = FILE_TYPE_SETTINGS
     ) {
         val rows = JSONArray()
         qrAccounts.forEach { account ->
@@ -57,6 +61,7 @@ object SettingsBackup {
         val values = JSONObject().apply { settings.forEach { (key, value) -> put(key, value) } }
         val document = JSONObject()
             .put("formatVersion", FORMAT_VERSION)
+            .put("fileType", fileType)
             .put("warehouseName", warehouseName)
             .put("settings", values)
             .put("qrAccounts", rows)
@@ -84,6 +89,10 @@ object SettingsBackup {
             throw IOException("Tệp cài đặt không đúng định dạng.", failure)
         }
         require(json.optInt("formatVersion") == FORMAT_VERSION) { "Phiên bản tệp cài đặt không được hỗ trợ." }
+        val fileType = json.optString("fileType", FILE_TYPE_SETTINGS)
+        require(fileType in setOf(FILE_TYPE_SETTINGS, FILE_TYPE_WAREHOUSE)) {
+            "Loại tệp cài đặt/kho không được hỗ trợ."
+        }
         val settingsJson = json.optJSONObject("settings") ?: JSONObject()
         val settings = settingsJson.keys().asSequence().associateWith { settingsJson.optString(it) }
         val imageDirectory = File(context.filesDir, "qr-images")
@@ -113,7 +122,8 @@ object SettingsBackup {
             return SettingsBackupData(
                 warehouseName = json.optString("warehouseName", "Kho của tôi"),
                 settings = settings,
-                qrAccounts = accounts
+                qrAccounts = accounts,
+                fileType = fileType
             )
         } catch (failure: Exception) {
             createdFiles.forEach { it.delete() }

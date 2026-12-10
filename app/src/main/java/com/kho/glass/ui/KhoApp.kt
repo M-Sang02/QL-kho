@@ -489,6 +489,20 @@ fun KhoApp(
     LaunchedEffect(syncWindowDays) {
         preferences.edit().putInt("sync_window_days", syncWindowDays.coerceIn(1, 3650)).apply()
     }
+    var archivedRetentionDays by remember(preferences) {
+        mutableIntStateOf(
+            preferences.getInt(
+                LocalStore.ARCHIVED_RETENTION_DAYS_KEY,
+                LocalStore.DEFAULT_ARCHIVED_RETENTION_DAYS
+            ).coerceIn(1, 3650)
+        )
+    }
+    LaunchedEffect(archivedRetentionDays) {
+        preferences.edit().putInt(
+            LocalStore.ARCHIVED_RETENTION_DAYS_KEY,
+            archivedRetentionDays.coerceIn(1, 3650)
+        ).apply()
+    }
     var fabX by remember(preferences, selectedWarehouseId) {
         mutableFloatStateOf(
             preferences.getFloat("${warehousePreferencesPrefix}add_fab_x", 1f).coerceIn(0f, 1f)
@@ -579,6 +593,7 @@ fun KhoApp(
     var renameWarehouseTarget by remember { mutableStateOf<WarehouseInfo?>(null) }
     var deleteWarehouseTarget by remember { mutableStateOf<WarehouseInfo?>(null) }
     var exportWarehouseTarget by remember { mutableStateOf<WarehouseInfo?>(null) }
+    var incomingWarehouseShare by remember { mutableStateOf<SettingsBackupData?>(null) }
     var accountDialogVisible by remember { mutableStateOf(false) }
     val shareCodePreferenceKey = "warehouse_share_code_${userId}_$selectedWarehouseId"
     val savedShareCodePreferenceKey = "warehouse_saved_share_code_${userId}_$selectedWarehouseId"
@@ -739,6 +754,46 @@ fun KhoApp(
             }
         } catch (failure: Exception) {
             vm.message = "Không thể tạo tệp chia sẻ: ${failure.localizedMessage ?: "lỗi tệp"}"
+        }
+    }
+
+    fun shareWarehouseFile(warehouse: WarehouseInfo) {
+        scope.launch {
+            try {
+                val qrEntries = decodeReceiveQrEntries(
+                    preferences.getString("receive_qr_entries_${userId}_${warehouse.id}", null)
+                )
+                val uri = withContext(Dispatchers.IO) {
+                    val destination = createShareDestination(
+                        context,
+                        FileExportNames.warehouse(warehouse.name)
+                    )
+                    SettingsBackup.write(
+                        context,
+                        destination,
+                        warehouse.name,
+                        emptyMap(),
+                        qrEntries.map { entry ->
+                            SettingsQrAccount(
+                                id = entry.id,
+                                recipientName = entry.recipientName,
+                                accountNumber = entry.accountNumber,
+                                bankName = entry.bankName,
+                                note = entry.note,
+                                imagePath = entry.imagePath
+                            )
+                        },
+                        SettingsBackup.FILE_TYPE_WAREHOUSE
+                    )
+                    destination
+                }
+                launchFileShare(context, uri, "application/json")
+                vm.message = "Đã tạo tệp chia sẻ kho “${warehouse.name}” kèm ${qrEntries.size} mục QR."
+            } catch (failure: kotlinx.coroutines.CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                vm.message = "Không chia sẻ được kho: ${failure.localizedMessage ?: "lỗi tệp"}"
+            }
         }
     }
 
@@ -974,6 +1029,17 @@ fun KhoApp(
         val fileName = contentDisplayName(context, uri).orEmpty().lowercase(Locale.ROOT)
         try {
             when {
+                fileName.startsWith("ql_kho_") && fileName.endsWith(".json") -> {
+                    val backup = withContext(Dispatchers.IO) {
+                        SettingsBackup.read(context, uri)
+                    }
+                    if (backup.fileType != SettingsBackup.FILE_TYPE_WAREHOUSE) {
+                        SettingsBackup.deleteImportedImages(backup)
+                        vm.message = "Tệp kho không đúng định dạng ql_kho."
+                    } else {
+                        incomingWarehouseShare = backup
+                    }
+                }
                 fileName.startsWith("qlkho_s.luu") && fileName.endsWith(".zip") -> {
                     incomingInventoryImport = withContext(Dispatchers.IO) {
                         InventoryBackup.read(context, uri)
@@ -981,7 +1047,7 @@ fun KhoApp(
                 }
                 fileName.startsWith("qlkho_d.bo") && fileName.endsWith(".json") ->
                     vm.importSyncFile(uri, syncAutoCreateMissing)
-                else -> vm.message = "Tệp không đúng. Chỉ nhận qlkho_s.luu (sao lưu) hoặc qlkho_d.bo (đồng bộ)."
+                else -> vm.message = "Tệp không đúng. Chỉ nhận ql_kho (kho), qlkho_s.luu (sao lưu) hoặc qlkho_d.bo (đồng bộ)."
             }
         } catch (failure: Exception) {
             vm.message = "Không nhận được tệp: ${failure.localizedMessage ?: "định dạng hoặc nội dung không hợp lệ"}"
@@ -1360,6 +1426,7 @@ fun KhoApp(
                         products,
                         archivedProducts,
                         vm,
+                        archivedRetentionDays = archivedRetentionDays,
                         recentOnly = false,
                         productFilter = productFilter,
                         unitFilter = unitFilter,
@@ -1376,8 +1443,9 @@ fun KhoApp(
                         onArchiveSelectionModeChange = { archivedSelectionMode = it },
                         onArchivedSelectionChange = { selectedArchivedProductIds = it },
                         onDeleteArchivedProduct = { id ->
-                            vm.permanentlyDeleteProduct(id)
-                            pendingArchiveDeleteIds = listOf(id)
+                            vm.deleteArchivedProductsWithUndo(listOf(id)) {
+                                pendingArchiveDeleteIds = it
+                            }
                         }
                     )
                     1 -> StockHistoryScreen(stockMovements)
@@ -1530,6 +1598,8 @@ fun KhoApp(
                         onSyncAutoCreateMissingChange = { syncAutoCreateMissing = it },
                         syncWindowDays = syncWindowDays,
                         onSyncWindowDaysChange = { syncWindowDays = it.coerceIn(1, 3650) },
+                        archivedRetentionDays = archivedRetentionDays,
+                        onArchivedRetentionDaysChange = { archivedRetentionDays = it.coerceIn(1, 3650) },
                         onApplySettingsBackup = { backup ->
                             val editor = preferences.edit()
                             backup.settings.forEach { (key, value) ->
@@ -1541,6 +1611,9 @@ fun KhoApp(
                                     "custom_text_enabled", "glass_effect_enabled", "low_stock_notifications_enabled",
                                     KhoViewModel.SYNC_AUTO_CREATE_KEY -> editor.putBoolean(key, value.toBoolean())
                                     "sync_window_days" -> value.toIntOrNull()?.let {
+                                        editor.putInt(key, it.coerceIn(1, 3650))
+                                    }
+                                    LocalStore.ARCHIVED_RETENTION_DAYS_KEY -> value.toIntOrNull()?.let {
                                         editor.putInt(key, it.coerceIn(1, 3650))
                                     }
                                     "bottom_tab_height_dp", "bottom_tab_spacing_dp", "glass_blur_dp", "glass_alpha" ->
@@ -1569,6 +1642,9 @@ fun KhoApp(
                             lowStockNotificationsEnabled = backup.settings["low_stock_notifications_enabled"]?.toBoolean() ?: lowStockNotificationsEnabled
                             syncAutoCreateMissing = backup.settings[KhoViewModel.SYNC_AUTO_CREATE_KEY]?.toBoolean() ?: syncAutoCreateMissing
                             syncWindowDays = backup.settings["sync_window_days"]?.toIntOrNull()?.coerceIn(1, 3650) ?: syncWindowDays
+                            archivedRetentionDays = backup.settings[
+                                LocalStore.ARCHIVED_RETENTION_DAYS_KEY
+                            ]?.toIntOrNull()?.coerceIn(1, 3650) ?: archivedRetentionDays
                             sortField = backup.settings["ui.sort_field"]?.let { saved ->
                                 SortField.entries.firstOrNull { it.name == saved }
                             } ?: sortField
@@ -1607,6 +1683,7 @@ fun KhoApp(
                         products,
                         archivedProducts,
                         vm,
+                        archivedRetentionDays = archivedRetentionDays,
                         recentOnly = true,
                         productFilter = ProductFilter.ALL,
                         unitFilter = StockUnitFilter.ALL,
@@ -2367,15 +2444,16 @@ fun KhoApp(
                 title = { DialogTitleWithClose("Xóa sản phẩm đã chọn?") { confirmBulkArchiveDelete = false } },
                 text = {
                     Text(
-                        "Xóa $selectedCount sản phẩm khỏi mục Đã ẩn? " +
-                            "Bạn có thể hoàn tác trong 5 giây."
+                        "Xóa phần tồn đang ẩn của $selectedCount sản phẩm? " +
+                            "Nếu sản phẩm đã ẩn toàn bộ, có thể hoàn tác trong 5 giây."
                     )
                 },
                 confirmButton = {
                     TextButton(onClick = {
                         val ids = selectedArchivedProductIds.toList()
-                        vm.permanentlyDeleteProductsWithUndo(ids)
-                        pendingArchiveDeleteIds = ids
+                        vm.deleteArchivedProductsWithUndo(ids) {
+                            pendingArchiveDeleteIds = it
+                        }
                         selectedArchivedProductIds = emptySet()
                         archivedSelectionMode = false
                         confirmBulkArchiveDelete = false
@@ -2884,6 +2962,67 @@ fun KhoApp(
                 }
             )
         }
+        incomingWarehouseShare?.let { sharedWarehouse ->
+            GlassAlertDialog(
+                onDismissRequest = {
+                    SettingsBackup.deleteImportedImages(sharedWarehouse)
+                    incomingWarehouseShare = null
+                },
+                title = {
+                    DialogTitleWithClose("Nhận kho “${sharedWarehouse.warehouseName}”") {
+                        SettingsBackup.deleteImportedImages(sharedWarehouse)
+                        incomingWarehouseShare = null
+                    }
+                },
+                text = {
+                    Text(
+                        "Tệp hợp lệ ql_kho. Thêm kho mới cùng tên và " +
+                            "${sharedWarehouse.qrAccounts.size} mục QR/thông tin nhận tiền. " +
+                            "Sản phẩm và tồn kho không nằm trong tệp này."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val name = sharedWarehouse.warehouseName.trim()
+                        if (name.isBlank()) {
+                            SettingsBackup.deleteImportedImages(sharedWarehouse)
+                            incomingWarehouseShare = null
+                            vm.message = "Tên kho trong tệp không hợp lệ."
+                        } else {
+                            val newId = UUID.randomUUID().toString()
+                            val qrEntries = sharedWarehouse.qrAccounts.map { account ->
+                                ReceiveQrEntry(
+                                    account.id,
+                                    account.recipientName,
+                                    account.accountNumber,
+                                    account.bankName,
+                                    account.imagePath,
+                                    account.note
+                                )
+                            }
+                            preferences.edit().putString(
+                                "receive_qr_entries_${userId}_$newId",
+                                encodeReceiveQrEntries(qrEntries)
+                            ).apply()
+                            warehouses = warehouses + WarehouseInfo(newId, name)
+                            selectedWarehouseId = newId
+                            productFilter = ProductFilter.ALL
+                            recentOnly = false
+                            tab = 0
+                            vm.query = ""
+                            incomingWarehouseShare = null
+                            vm.message = "Đã nhận kho “$name” và ${qrEntries.size} mục QR."
+                        }
+                    }) { Text("Thêm kho") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        SettingsBackup.deleteImportedImages(sharedWarehouse)
+                        incomingWarehouseShare = null
+                    }) { Text("Hủy") }
+                }
+            )
+        }
         shareCodeDialog?.let { code ->
             GlassAlertDialog(
                 onDismissRequest = { shareCodeDialog = null },
@@ -2931,31 +3070,10 @@ fun KhoApp(
                 text = {
                     Column {
                         Text("Chọn thao tác cho kho này.")
-                        if (!localOnly && accountKey != "local-device") {
-                            TextButton(onClick = {
-                                warehouseAction = null
-                                val remoteId = warehouse.cloudId
-                                    ?: UUID.nameUUIDFromBytes(
-                                        "$accountKey|${warehouse.id}".toByteArray()
-                                    ).toString()
-                                scope.launch {
-                                    try {
-                                        shareCodeDialog =
-                                            com.kho.glass.data.PocketBaseWarehouseSync.createShareCode(
-                                                remoteId,
-                                                accountKey
-                                            )
-                                    } catch (error: kotlinx.coroutines.CancellationException) {
-                                        throw error
-                                    } catch (error: IOException) {
-                                        vm.message = "Không tạo được mã chia sẻ: " +
-                                            (error.localizedMessage ?: "lỗi PocketBase")
-                                    } catch (error: IllegalStateException) {
-                                        vm.message = error.message ?: "Không thể tạo mã chia sẻ."
-                                    }
-                                }
-                            }) { Text("Tạo hoặc đổi mã chia sẻ") }
-                        }
+                        TextButton(onClick = {
+                            warehouseAction = null
+                            shareWarehouseFile(warehouse)
+                        }) { Text("Chia sẻ kho") }
                         TextButton(onClick = {
                             warehouseAction = null
                             renameWarehouseTarget = warehouse
@@ -3782,6 +3900,7 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                 "HIDE_PRODUCT",
                 "PARTIAL_HIDE",
                 "PARTIAL_RESTORE",
+                "PARTIAL_DELETE",
                 "RESTORE_PRODUCT",
                 "ARCHIVE_STOCK",
                 "RESTORE_ARCHIVE",
@@ -3796,6 +3915,7 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                 movement.productDeleted && lifecycleType in setOf(
                     "HIDE_PRODUCT",
                     "PARTIAL_HIDE",
+                    "PARTIAL_DELETE",
                     "ARCHIVE_STOCK",
                     "RESTORE_ARCHIVE",
                     "DELETE_PRODUCT",
@@ -3813,6 +3933,7 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                     lifecycleType == "PARTIAL_RESTORE" ||
                     lifecycleType == "FILE_RESTORE_PRODUCT" -> Icons.Default.Restore
                 lifecycleType == "DELETE_PRODUCT" || lifecycleType == "DELETE_STOCK" ||
+                    lifecycleType == "PARTIAL_DELETE" ||
                     lifecycleType == "FILE_DELETE_PRODUCT" ->
                     Icons.Default.Close
                 isIncoming -> Icons.Default.ArrowDownward
@@ -3826,6 +3947,7 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                         tint = when {
                             lifecycleType == "DELETE_PRODUCT" ||
                                 lifecycleType == "DELETE_STOCK" ||
+                                lifecycleType == "PARTIAL_DELETE" ||
                                 movement.productDeleted && lifecycleType in setOf(
                                     "HIDE_PRODUCT",
                                     "PARTIAL_HIDE",
@@ -3866,7 +3988,8 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                     }
                     if (
                         !isFileAction && (lifecycleType in setOf(
-                            "DELETE_PRODUCT", "DELETE_STOCK", "PARTIAL_HIDE", "PARTIAL_RESTORE"
+                                "DELETE_PRODUCT", "DELETE_STOCK", "PARTIAL_HIDE", "PARTIAL_RESTORE",
+                                "PARTIAL_DELETE"
                         ) ||
                         (movement.productDeleted && lifecycleType in setOf(
                             "HIDE_PRODUCT",
@@ -3911,6 +4034,7 @@ private fun stockMovementTitle(type: String): String =
         "HIDE_PRODUCT" -> "Ẩn toàn bộ tồn kho"
         "PARTIAL_HIDE" -> "Ẩn một phần tồn kho"
         "PARTIAL_RESTORE" -> "Khôi phục tồn kho đã ẩn"
+        "PARTIAL_DELETE" -> "Xóa tồn kho đã ẩn"
         "ARCHIVE_STOCK" -> "Ẩn tồn kho"
         "RESTORE_PRODUCT" -> "Khôi phục sản phẩm"
         "RESTORE_ARCHIVE" -> "Khôi phục tồn kho đã ẩn"
@@ -4283,7 +4407,8 @@ private fun productStockColor(product: Product, filter: StockUnitFilter): Color 
     }
 }
 
-private fun archiveDaysRemaining(archivedAt: Long): Int {
+private fun archiveDaysRemaining(archivedAt: Long, retentionDays: Int): Int {
+    val retention = retentionDays.coerceIn(1, 3650)
     val today = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
@@ -4298,11 +4423,11 @@ private fun archiveDaysRemaining(archivedAt: Long): Int {
         set(Calendar.MILLISECOND, 0)
     }
     var days = 0
-    while (archiveDate.before(today) && days < 30) {
+    while (archiveDate.before(today) && days < retention) {
         archiveDate.add(Calendar.DAY_OF_YEAR, 1)
         days++
     }
-    return (30 - days).coerceAtLeast(0)
+    return (retention - days).coerceAtLeast(0)
 }
 
 @Composable
@@ -4311,6 +4436,7 @@ private fun Inventory(
     products: List<Product>,
     archivedProducts: List<Product>,
     vm: KhoViewModel,
+    archivedRetentionDays: Int,
     recentOnly: Boolean,
     productFilter: ProductFilter,
     unitFilter: StockUnitFilter,
@@ -4936,12 +5062,22 @@ private fun ProductGridCard(
         }
             if (expanded) {
                 if (archived) {
-                    val daysRemaining = product.archivedAt?.let(::archiveDaysRemaining) ?: 30
+                    val daysRemaining = product.archivedAt?.let {
+                        archiveDaysRemaining(it, archivedRetentionDays)
+                    } ?: archivedRetentionDays
                     Text(
                         if (daysRemaining == 0) {
-                            "Sản phẩm sẽ được tự động xóa trong hôm nay."
+                            if (product.active) {
+                                "Phần tồn đang ẩn sẽ tự xóa hôm nay; số lượng còn trong kho vẫn giữ nguyên."
+                            } else {
+                                "Sản phẩm sẽ được tự động xóa trong hôm nay."
+                            }
                         } else {
-                            "Còn $daysRemaining ngày sẽ tự xóa sản phẩm và ảnh."
+                            if (product.active) {
+                                "Còn $daysRemaining ngày sẽ tự xóa phần tồn đang ẩn; hàng trong kho được giữ."
+                            } else {
+                                "Còn $daysRemaining ngày sẽ tự xóa sản phẩm và ảnh."
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
@@ -6628,6 +6764,8 @@ private fun SettingsScreen(
     onSyncAutoCreateMissingChange: (Boolean) -> Unit,
     syncWindowDays: Int,
     onSyncWindowDaysChange: (Int) -> Unit,
+    archivedRetentionDays: Int,
+    onArchivedRetentionDaysChange: (Int) -> Unit,
     settingsBackupValues: Map<String, String>,
     qrBackupAccounts: List<SettingsQrAccount>,
     onApplySettingsBackup: (SettingsBackupData) -> Unit
@@ -6659,6 +6797,9 @@ private fun SettingsScreen(
     var pendingAdvancedDelete by remember { mutableStateOf<String?>(null) }
     var pendingSettingsRestore by remember { mutableStateOf<SettingsBackupData?>(null) }
     var syncWindowDaysInput by remember(syncWindowDays) { mutableStateOf(syncWindowDays.toString()) }
+    var archivedRetentionDaysInput by remember(archivedRetentionDays) {
+        mutableStateOf(archivedRetentionDays.toString())
+    }
 
     val settingsExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -6681,7 +6822,13 @@ private fun SettingsScreen(
         if (uri != null) scope.launch {
             working = true
             try {
-                pendingSettingsRestore = withContext(Dispatchers.IO) { SettingsBackup.read(context, uri) }
+                val backup = withContext(Dispatchers.IO) { SettingsBackup.read(context, uri) }
+                if (backup.fileType != SettingsBackup.FILE_TYPE_SETTINGS) {
+                    SettingsBackup.deleteImportedImages(backup)
+                    onBackupMessage("Tệp này là tệp chia sẻ kho; hãy mở bằng chức năng Chia sẻ để nhận kho.")
+                } else {
+                    pendingSettingsRestore = backup
+                }
             } catch (failure: Exception) {
                 onBackupMessage("Không đọc được tệp cài đặt: ${failure.localizedMessage ?: "tệp không hợp lệ"}")
             } finally { working = false }
@@ -7506,6 +7653,24 @@ private fun SettingsScreen(
                     label = { Text("Phạm vi đồng bộ tệp") },
                     suffix = { Text("ngày") },
                     supportingText = { Text("Đồng bộ ${syncWindowDays} ngày gần nhất; mặc định 30 ngày.") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = archivedRetentionDaysInput,
+                    onValueChange = { input ->
+                        val digits = input.filter(Char::isDigit).take(4)
+                        archivedRetentionDaysInput = digits
+                        digits.toIntOrNull()?.takeIf { it in 1..3650 }
+                            ?.let(onArchivedRetentionDaysChange)
+                    },
+                    label = { Text("Thời gian lưu hàng đã ẩn") },
+                    suffix = { Text("ngày") },
+                    supportingText = {
+                        Text("Tự xóa hàng trong mục Ẩn sau $archivedRetentionDays ngày; mặc định 30 ngày.")
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
@@ -8525,7 +8690,8 @@ private fun collectSettingsBackupValues(
         "theme_mode", "background_hex", "button_hex", "secondary_hex", "text_hex",
         "custom_text_enabled", "bottom_tab_height_dp", "bottom_tab_spacing_dp",
         "glass_effect_enabled", "glass_blur_dp", "glass_alpha",
-        "low_stock_notifications_enabled", "sync_window_days", KhoViewModel.SYNC_AUTO_CREATE_KEY
+        "low_stock_notifications_enabled", "sync_window_days",
+        LocalStore.ARCHIVED_RETENTION_DAYS_KEY, KhoViewModel.SYNC_AUTO_CREATE_KEY
     )
     val values = safeKeys.mapNotNull { key ->
         preferences.all[key]?.let { value -> key to value.toString() }
