@@ -481,6 +481,14 @@ fun KhoApp(
             .putBoolean(KhoViewModel.SYNC_AUTO_CREATE_KEY, syncAutoCreateMissing)
             .apply()
     }
+    var syncWindowDays by remember(preferences) {
+        mutableIntStateOf(
+            preferences.getInt("sync_window_days", MovementSync.DEFAULT_WINDOW_DAYS).coerceIn(1, 3650)
+        )
+    }
+    LaunchedEffect(syncWindowDays) {
+        preferences.edit().putInt("sync_window_days", syncWindowDays.coerceIn(1, 3650)).apply()
+    }
     var fabX by remember(preferences, selectedWarehouseId) {
         mutableFloatStateOf(
             preferences.getFloat("${warehousePreferencesPrefix}add_fab_x", 1f).coerceIn(0f, 1f)
@@ -715,7 +723,7 @@ fun KhoApp(
     val menuSyncExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(MovementSync.MIME_TYPE)
     ) { uri ->
-        if (uri != null) vm.exportSyncFile(uri)
+        if (uri != null) vm.exportSyncFile(uri, syncWindowDays)
     }
     val menuSyncImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -726,7 +734,9 @@ fun KhoApp(
     fun shareSyncFile() {
         try {
             val uri = createShareDestination(context, FileExportNames.sync())
-            vm.exportSyncFile(uri) { launchFileShare(context, uri, MovementSync.MIME_TYPE) }
+            vm.exportSyncFile(uri, syncWindowDays) {
+                launchFileShare(context, uri, MovementSync.MIME_TYPE)
+            }
         } catch (failure: Exception) {
             vm.message = "Không thể tạo tệp chia sẻ: ${failure.localizedMessage ?: "lỗi tệp"}"
         }
@@ -1508,7 +1518,7 @@ fun KhoApp(
                         onAppearanceChange = { appearance = it },
                         onBackupMessage = { vm.message = it },
                         onImport = vm::importInventory,
-                        onExportSyncFile = { uri -> vm.exportSyncFile(uri) },
+                        onExportSyncFile = { uri -> vm.exportSyncFile(uri, syncWindowDays) },
                         onImportSyncFile = { uri -> vm.importSyncFile(uri, syncAutoCreateMissing) },
                         onShareSyncFile = ::shareSyncFile,
                         onDeleteAllProducts = vm::permanentlyDeleteAllProducts,
@@ -1516,6 +1526,8 @@ fun KhoApp(
                         onLowStockNotificationsChange = { lowStockNotificationsEnabled = it },
                         syncAutoCreateMissing = syncAutoCreateMissing,
                         onSyncAutoCreateMissingChange = { syncAutoCreateMissing = it },
+                        syncWindowDays = syncWindowDays,
+                        onSyncWindowDaysChange = { syncWindowDays = it.coerceIn(1, 3650) },
                         onApplySettingsBackup = { backup ->
                             val editor = preferences.edit()
                             backup.settings.forEach { (key, value) ->
@@ -1526,6 +1538,9 @@ fun KhoApp(
                                     "theme_mode", "background_hex", "button_hex", "secondary_hex", "text_hex" -> editor.putString(key, value)
                                     "custom_text_enabled", "glass_effect_enabled", "low_stock_notifications_enabled",
                                     KhoViewModel.SYNC_AUTO_CREATE_KEY -> editor.putBoolean(key, value.toBoolean())
+                                    "sync_window_days" -> value.toIntOrNull()?.let {
+                                        editor.putInt(key, it.coerceIn(1, 3650))
+                                    }
                                     "bottom_tab_height_dp", "bottom_tab_spacing_dp", "glass_blur_dp", "glass_alpha" ->
                                         value.toFloatOrNull()?.let { editor.putFloat(key, it) }
                                     "ui.sort_field", "ui.unit_filter" -> editor.putString(preferenceKey, value)
@@ -1551,6 +1566,7 @@ fun KhoApp(
                             )
                             lowStockNotificationsEnabled = backup.settings["low_stock_notifications_enabled"]?.toBoolean() ?: lowStockNotificationsEnabled
                             syncAutoCreateMissing = backup.settings[KhoViewModel.SYNC_AUTO_CREATE_KEY]?.toBoolean() ?: syncAutoCreateMissing
+                            syncWindowDays = backup.settings["sync_window_days"]?.toIntOrNull()?.coerceIn(1, 3650) ?: syncWindowDays
                             sortField = backup.settings["ui.sort_field"]?.let { saved ->
                                 SortField.entries.firstOrNull { it.name == saved }
                             } ?: sortField
@@ -2378,7 +2394,7 @@ fun KhoApp(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "Tệp đồng bộ gồm thay đổi kho trong 30 ngày gần nhất và giá bán. " +
+                            "Tệp đồng bộ gồm thay đổi kho trong $syncWindowDays ngày gần nhất, giá bán và đơn bán. " +
                                 "Chia sẻ sang máy kia rồi nhận tệp để cập nhật."
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3758,33 +3774,44 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
         }
         items(movements, key = { it.id }) { movement ->
             val isIncoming = movement.quantityDelta >= 0.0
-            val isLifecycle = movement.type in setOf(
+            val lifecycleType = movement.type.removePrefix(MovementSync.MOVEMENT_PREFIX)
+            val isFileAction = lifecycleType in MovementSync.PRODUCT_ACTION_TYPES
+            val isLifecycle = lifecycleType in setOf(
                 "HIDE_PRODUCT",
                 "PARTIAL_HIDE",
+                "PARTIAL_RESTORE",
                 "RESTORE_PRODUCT",
                 "ARCHIVE_STOCK",
                 "RESTORE_ARCHIVE",
                 "UNHIDE_STOCK",
                 "DELETE_PRODUCT",
-                "DELETE_STOCK"
+                "DELETE_STOCK",
+                "FILE_HIDE_PRODUCT",
+                "FILE_RESTORE_PRODUCT",
+                "FILE_DELETE_PRODUCT"
             )
             val movementIcon = when {
-                movement.productDeleted && movement.type in setOf(
+                movement.productDeleted && lifecycleType in setOf(
                     "HIDE_PRODUCT",
                     "PARTIAL_HIDE",
                     "ARCHIVE_STOCK",
                     "RESTORE_ARCHIVE",
                     "DELETE_PRODUCT",
-                    "DELETE_STOCK"
+                    "DELETE_STOCK",
+                    "FILE_DELETE_PRODUCT"
                 ) -> Icons.Default.Close
-                movement.type == "HIDE_PRODUCT" ||
-                    movement.type == "PARTIAL_HIDE" ||
-                    movement.type == "ARCHIVE_STOCK" ->
+                lifecycleType == "HIDE_PRODUCT" ||
+                    lifecycleType == "PARTIAL_HIDE" ||
+                    lifecycleType == "ARCHIVE_STOCK" ||
+                    lifecycleType == "FILE_HIDE_PRODUCT" ->
                     Icons.Default.VisibilityOff
-                movement.type == "RESTORE_PRODUCT" ||
-                    movement.type == "RESTORE_ARCHIVE" ||
-                    movement.type == "UNHIDE_STOCK" -> Icons.Default.Restore
-                movement.type == "DELETE_PRODUCT" || movement.type == "DELETE_STOCK" ->
+                lifecycleType == "RESTORE_PRODUCT" ||
+                    lifecycleType == "RESTORE_ARCHIVE" ||
+                    lifecycleType == "UNHIDE_STOCK" ||
+                    lifecycleType == "PARTIAL_RESTORE" ||
+                    lifecycleType == "FILE_RESTORE_PRODUCT" -> Icons.Default.Restore
+                lifecycleType == "DELETE_PRODUCT" || lifecycleType == "DELETE_STOCK" ||
+                    lifecycleType == "FILE_DELETE_PRODUCT" ->
                     Icons.Default.Close
                 isIncoming -> Icons.Default.ArrowDownward
                 else -> Icons.Default.ArrowUpward
@@ -3795,22 +3822,26 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                         movementIcon,
                         contentDescription = null,
                         tint = when {
-                            movement.type == "DELETE_PRODUCT" ||
-                                movement.type == "DELETE_STOCK" ||
-                                movement.productDeleted && movement.type in setOf(
+                            lifecycleType == "DELETE_PRODUCT" ||
+                                lifecycleType == "DELETE_STOCK" ||
+                                movement.productDeleted && lifecycleType in setOf(
                                     "HIDE_PRODUCT",
                                     "PARTIAL_HIDE",
                                     "ARCHIVE_STOCK",
-                                    "RESTORE_ARCHIVE"
+                                    "RESTORE_ARCHIVE",
+                                    "FILE_DELETE_PRODUCT"
                                 ) ->
                                 MaterialTheme.colorScheme.error
-                            movement.type == "HIDE_PRODUCT" ||
-                                movement.type == "PARTIAL_HIDE" ||
-                                movement.type == "ARCHIVE_STOCK" ->
+                            lifecycleType == "HIDE_PRODUCT" ||
+                                lifecycleType == "PARTIAL_HIDE" ||
+                                lifecycleType == "ARCHIVE_STOCK" ||
+                                lifecycleType == "FILE_HIDE_PRODUCT" ->
                                 MaterialTheme.colorScheme.tertiary
-                            movement.type == "RESTORE_PRODUCT" ||
-                                movement.type == "RESTORE_ARCHIVE" ||
-                                movement.type == "UNHIDE_STOCK" ->
+                            lifecycleType == "RESTORE_PRODUCT" ||
+                                lifecycleType == "RESTORE_ARCHIVE" ||
+                                lifecycleType == "UNHIDE_STOCK" ||
+                                lifecycleType == "PARTIAL_RESTORE" ||
+                                lifecycleType == "FILE_RESTORE_PRODUCT" ->
                                 MaterialTheme.colorScheme.primary
                             isIncoming -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.error
@@ -3832,14 +3863,16 @@ private fun StockHistoryScreen(movements: List<StockMovementView>) {
                         )
                     }
                     if (
-                        movement.type in setOf("DELETE_PRODUCT", "DELETE_STOCK") ||
-                        (movement.productDeleted && movement.type in setOf(
+                        !isFileAction && (lifecycleType in setOf(
+                            "DELETE_PRODUCT", "DELETE_STOCK", "PARTIAL_HIDE", "PARTIAL_RESTORE"
+                        ) ||
+                        (movement.productDeleted && lifecycleType in setOf(
                             "HIDE_PRODUCT",
                             "PARTIAL_HIDE",
                             "ARCHIVE_STOCK",
                             "RESTORE_ARCHIVE"
                         )) ||
-                        !isLifecycle
+                        !isLifecycle)
                     ) {
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
@@ -3875,6 +3908,7 @@ private fun stockMovementTitle(type: String): String =
         "CANCEL_SALE" -> "Hủy đơn, hoàn kho"
         "HIDE_PRODUCT" -> "Ẩn toàn bộ tồn kho"
         "PARTIAL_HIDE" -> "Ẩn một phần tồn kho"
+        "PARTIAL_RESTORE" -> "Khôi phục tồn kho đã ẩn"
         "ARCHIVE_STOCK" -> "Ẩn tồn kho"
         "RESTORE_PRODUCT" -> "Khôi phục sản phẩm"
         "RESTORE_ARCHIVE" -> "Khôi phục tồn kho đã ẩn"
@@ -6588,6 +6622,8 @@ private fun SettingsScreen(
     onLowStockNotificationsChange: (Boolean) -> Unit,
     syncAutoCreateMissing: Boolean,
     onSyncAutoCreateMissingChange: (Boolean) -> Unit,
+    syncWindowDays: Int,
+    onSyncWindowDaysChange: (Int) -> Unit,
     settingsBackupValues: Map<String, String>,
     qrBackupAccounts: List<SettingsQrAccount>,
     onApplySettingsBackup: (SettingsBackupData) -> Unit
@@ -6617,6 +6653,7 @@ private fun SettingsScreen(
     var pickerTarget by remember { mutableStateOf<String?>(null) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
     var pendingSettingsRestore by remember { mutableStateOf<SettingsBackupData?>(null) }
+    var syncWindowDaysInput by remember(syncWindowDays) { mutableStateOf(syncWindowDays.toString()) }
 
     val settingsExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -7376,10 +7413,10 @@ private fun SettingsScreen(
             GlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Sync, contentDescription = null)
-                    Text("  Đồng bộ thay đổi 30 ngày", style = MaterialTheme.typography.titleMedium)
+                    Text("  Đồng bộ thay đổi $syncWindowDays ngày", style = MaterialTheme.typography.titleMedium)
                 }
                 Text(
-                    "Tệp JSON gồm thay đổi tồn kho trong 30 ngày và giá bán riêng của từng đơn vị. " +
+                    "Tệp JSON gồm thay đổi tồn kho, giá bán và đơn bán trong $syncWindowDays ngày gần nhất. " +
                         "Khi nhập, tồn được cộng/trừ tiếp vào lịch sử; thay đổi chỉ áp dụng một lần, " +
                         "còn giá bán được cập nhật theo sản phẩm và đơn vị khớp tên."
                 )
@@ -7453,6 +7490,21 @@ private fun SettingsScreen(
                         onCheckedChange = onSyncAutoCreateMissingChange
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = syncWindowDaysInput,
+                    onValueChange = { input ->
+                        val digits = input.filter(Char::isDigit).take(4)
+                        syncWindowDaysInput = digits
+                        digits.toIntOrNull()?.takeIf { it in 1..3650 }?.let(onSyncWindowDaysChange)
+                    },
+                    label = { Text("Phạm vi đồng bộ tệp") },
+                    suffix = { Text("ngày") },
+                    supportingText = { Text("Đồng bộ ${syncWindowDays} ngày gần nhất; mặc định 30 ngày.") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Xóa toàn bộ sản phẩm khỏi danh sách kho. Lịch sử xuất nhập và đơn hàng cũ vẫn được giữ."
@@ -8430,7 +8482,7 @@ private fun collectSettingsBackupValues(
         "theme_mode", "background_hex", "button_hex", "secondary_hex", "text_hex",
         "custom_text_enabled", "bottom_tab_height_dp", "bottom_tab_spacing_dp",
         "glass_effect_enabled", "glass_blur_dp", "glass_alpha",
-        "low_stock_notifications_enabled", KhoViewModel.SYNC_AUTO_CREATE_KEY
+        "low_stock_notifications_enabled", "sync_window_days", KhoViewModel.SYNC_AUTO_CREATE_KEY
     )
     val values = safeKeys.mapNotNull { key ->
         preferences.all[key]?.let { value -> key to value.toString() }

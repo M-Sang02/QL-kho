@@ -207,6 +207,9 @@ interface KhoDao {
     @Query("SELECT * FROM stock_movements")
     suspend fun getAllMovements(): List<StockMovementRecord>
 
+    @Query("SELECT * FROM stock_movements WHERE id = :movementId LIMIT 1")
+    suspend fun getMovement(movementId: String): StockMovementRecord?
+
     @Query("SELECT * FROM sales_orders")
     suspend fun getAllOrders(): List<SalesOrderRecord>
 
@@ -1115,22 +1118,7 @@ class LocalStore(
             val dao = database.dao()
             val product = checkNotNull(dao.getProduct(productId)) { "Không tìm thấy sản phẩm." }
             check(!product.permanentlyDeleted) { "Sản phẩm đã bị xóa." }
-            if (product.active) {
-                val dayStart = archiveDayStart(now)
-                val archiveTime = product.archivedAt?.takeIf {
-                    archiveDayStart(it) == dayStart
-                } ?: dayStart
-                dao.deactivateProduct(productId, archiveTime)
-                dao.updateArchivedAt(productId, archiveTime)
-                for (branch in dao.getProductBranches(productId)) {
-                    val quantity = branch.stock
-                    if (quantity <= 0.0) continue
-                    removeAvailableBatches(dao, branch.id, quantity)
-                    dao.adjustStock(branch.id, -quantity)
-                    dao.adjustArchivedStock(branch.id, quantity)
-                    recordArchiveMovement(dao, productId, branch.id, quantity, now, dayStart)
-                }
-            }
+            deactivateProductInTransaction(dao, product, now)
         }
     }
 
@@ -1147,44 +1135,7 @@ class LocalStore(
                 )
             }
             require(!duplicate) { "Đã có sản phẩm đang dùng tên này." }
-            val branches = dao.getProductBranches(productId)
-            branches.forEach { branch ->
-                val quantity = branch.archivedStock
-                if (quantity <= 0.0) return@forEach
-                val now = System.currentTimeMillis()
-                dao.adjustArchivedStock(branch.id, -quantity)
-                dao.adjustStock(branch.id, quantity)
-                dao.insertBatch(
-                    StockBatchRecord(
-                        id = UUID.randomUUID().toString(),
-                        branchId = branch.id,
-                        receivedAt = now,
-                        quantityReceived = quantity,
-                        quantityRemaining = quantity,
-                        unitCost = branch.buyPrice,
-                        approvalStatus = "APPROVED"
-                    )
-                )
-                dao.insertMovement(
-                    StockMovementRecord(
-                        id = UUID.randomUUID().toString(),
-                        branchId = branch.id,
-                        type = "UNHIDE_STOCK",
-                        quantityDelta = quantity,
-                        happenedAt = now,
-                        referenceId = productId,
-                        syncStatus = "PENDING"
-                    )
-                )
-            }
-            dao.updateArchiveMovementType(
-                productId,
-                "ARCHIVE:$productId:%",
-                "RESTORE_ARCHIVE"
-            )
-            if (!product.active || branches.any { it.archivedStock > 0.0 }) {
-                dao.reactivateProduct(productId)
-            }
+            reactivateProductInTransaction(dao, product, System.currentTimeMillis(), recordFileAction = true)
         }
     }
 
@@ -1226,6 +1177,23 @@ class LocalStore(
                 val product = dao.getProduct(productId) ?: continue
                 if (!product.permanentlyDeleted || product.deletedAt == null) continue
                 val branches = dao.getProductBranches(productId)
+                val deleteMarkerId = "FILE_DELETE_PRODUCT:$productId"
+                val importedDelete = dao.getAllMovements().any {
+                    it.type == "SYNC_FILE_DELETE_PRODUCT" && it.referenceId == productId
+                }
+                if (!importedDelete && branches.isNotEmpty() && dao.getMovement(deleteMarkerId) == null) {
+                    dao.insertMovement(
+                        StockMovementRecord(
+                            id = deleteMarkerId,
+                            branchId = branches.first().id,
+                            type = "FILE_DELETE_PRODUCT",
+                            quantityDelta = 0.0,
+                            happenedAt = product.deletedAt,
+                            referenceId = productId,
+                            syncStatus = "PENDING"
+                        )
+                    )
+                }
                 dao.setOrderLinesProductDeleted(branches.map { it.id }, true)
                 branches.forEach { branch ->
                     if (branch.stock > 0.0) {
@@ -1290,6 +1258,17 @@ class LocalStore(
             dao.adjustArchivedStock(branchId, quantity)
             dao.updateArchivedAt(productId, archiveTime)
             recordArchiveMovement(dao, productId, branchId, quantity, now, dayStart)
+            dao.insertMovement(
+                StockMovementRecord(
+                    id = UUID.randomUUID().toString(),
+                    branchId = branchId,
+                    type = "PARTIAL_HIDE",
+                    quantityDelta = -quantity,
+                    happenedAt = now,
+                    referenceId = productId,
+                    syncStatus = "PENDING"
+                )
+            )
         }
     }
 
@@ -1341,6 +1320,112 @@ class LocalStore(
                     syncStatus = "PENDING"
                 )
             )
+        }
+    }
+
+    private suspend fun deactivateProductInTransaction(
+        dao: KhoDao,
+        product: ProductRecord,
+        now: Long,
+        recordFileAction: Boolean = true
+    ) {
+        if (!product.active) return
+        val dayStart = archiveDayStart(now)
+        val archiveTime = product.archivedAt?.takeIf { archiveDayStart(it) == dayStart } ?: dayStart
+        dao.deactivateProduct(product.id, archiveTime)
+        dao.updateArchivedAt(product.id, archiveTime)
+        val branches = dao.getProductBranches(product.id)
+        for (branch in branches) {
+            val quantity = branch.stock
+            if (quantity <= 0.0) continue
+            removeAvailableBatches(dao, branch.id, quantity)
+            dao.adjustStock(branch.id, -quantity)
+            dao.adjustArchivedStock(branch.id, quantity)
+            recordArchiveMovement(dao, product.id, branch.id, quantity, now, dayStart)
+        }
+        if (recordFileAction) {
+            branches.firstOrNull()?.let { branch ->
+                dao.insertMovement(
+                    StockMovementRecord(
+                        id = UUID.randomUUID().toString(),
+                        branchId = branch.id,
+                        type = "FILE_HIDE_PRODUCT",
+                        quantityDelta = 0.0,
+                        happenedAt = now,
+                        referenceId = product.id,
+                        syncStatus = "PENDING"
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun reactivateProductInTransaction(
+        dao: KhoDao,
+        product: ProductRecord,
+        now: Long,
+        recordFileAction: Boolean
+    ) {
+        val branches = dao.getProductBranches(product.id)
+        branches.forEach { branch ->
+            val quantity = branch.archivedStock
+            if (quantity <= 0.0) return@forEach
+            dao.adjustArchivedStock(branch.id, -quantity)
+            dao.adjustStock(branch.id, quantity)
+            dao.insertBatch(
+                StockBatchRecord(
+                    id = UUID.randomUUID().toString(),
+                    branchId = branch.id,
+                    receivedAt = now,
+                    quantityReceived = quantity,
+                    quantityRemaining = quantity,
+                    unitCost = branch.buyPrice,
+                    approvalStatus = "APPROVED"
+                )
+            )
+            dao.insertMovement(
+                StockMovementRecord(
+                    id = UUID.randomUUID().toString(),
+                    branchId = branch.id,
+                    type = "UNHIDE_STOCK",
+                    quantityDelta = quantity,
+                    happenedAt = now,
+                    referenceId = product.id,
+                    syncStatus = "PENDING"
+                )
+            )
+            if (product.active) {
+                dao.insertMovement(
+                    StockMovementRecord(
+                        id = UUID.randomUUID().toString(),
+                        branchId = branch.id,
+                        type = "PARTIAL_RESTORE",
+                        quantityDelta = quantity,
+                        happenedAt = now,
+                        referenceId = product.id,
+                        syncStatus = "PENDING"
+                    )
+                )
+            }
+        }
+        dao.updateArchiveMovementType(product.id, "ARCHIVE:${product.id}:%", "RESTORE_ARCHIVE")
+        if (!product.active || branches.any { it.archivedStock > 0.0 }) {
+            dao.reactivateProduct(product.id)
+        }
+        if (recordFileAction && !product.active) {
+            branches.firstOrNull()?.let { branch ->
+                dao.insertMovement(
+                    StockMovementRecord(
+                        id = UUID.randomUUID().toString(),
+                        branchId = branch.id,
+                        type = "FILE_RESTORE_PRODUCT",
+                        quantityDelta = 0.0,
+                        happenedAt = now,
+                        referenceId = product.id,
+                        syncStatus = "PENDING"
+                    )
+                )
+            }
         }
     }
 
@@ -1531,8 +1616,11 @@ class LocalStore(
         )
     }
 
-    suspend fun exportSyncMovements(now: Long = System.currentTimeMillis()): List<SyncedMovement> {
-        val cutoff = now - MovementSync.WINDOW_MILLIS
+    suspend fun exportSyncMovements(
+        now: Long = System.currentTimeMillis(),
+        windowDays: Int = MovementSync.DEFAULT_WINDOW_DAYS
+    ): List<SyncedMovement> {
+        val cutoff = now - MovementSync.windowMillis(windowDays)
         return database.withTransaction {
             val dao = database.dao()
             val branches = dao.getAllBranches().associateBy { it.id }
@@ -1541,13 +1629,15 @@ class LocalStore(
                 .asSequence()
                 .filter {
                     it.happenedAt >= cutoff &&
-                        it.quantityDelta != 0.0 &&
-                        it.type in MovementSync.SYNCABLE_TYPES
+                        it.type in MovementSync.SYNCABLE_TYPES &&
+                        (it.quantityDelta != 0.0 || it.type in MovementSync.PRODUCT_ACTION_TYPES)
                 }
                 .mapNotNull { movement ->
                     val branch = branches[movement.branchId] ?: return@mapNotNull null
                     val product = products[branch.productId] ?: return@mapNotNull null
-                    if (product.permanentlyDeleted) return@mapNotNull null
+                    if (product.permanentlyDeleted && movement.type != "FILE_DELETE_PRODUCT") {
+                        return@mapNotNull null
+                    }
                     SyncedMovement(
                         id = movement.id,
                         productName = product.name,
@@ -1561,6 +1651,139 @@ class LocalStore(
                 .sortedBy { it.happenedAt }
                 .toList()
         }
+    }
+
+    suspend fun exportSyncOrders(
+        now: Long = System.currentTimeMillis(),
+        windowDays: Int = MovementSync.DEFAULT_WINDOW_DAYS
+    ): List<SyncedSalesOrder> {
+        val cutoff = now - MovementSync.windowMillis(windowDays)
+        return database.withTransaction {
+            val dao = database.dao()
+            val payments = dao.getAllPayments().groupBy { it.orderId }
+            val lines = dao.getAllOrderLines().groupBy { it.orderId }
+            val recentOrderIds = payments.values.flatten()
+                .filter { it.happenedAt >= cutoff }
+                .mapTo(HashSet()) { it.orderId }
+            dao.getAllMovements().asSequence()
+                .filter { it.happenedAt >= cutoff && it.type in setOf("SALE", "CANCEL_SALE") }
+                .mapNotNullTo(recentOrderIds) { it.referenceId }
+            dao.getAllOrders()
+                .filter { it.createdAt >= cutoff || it.id in recentOrderIds }
+                .sortedBy { it.createdAt }
+                .map { order ->
+                    SyncedSalesOrder(
+                        id = order.id,
+                        customerName = order.customerName,
+                        createdAt = order.createdAt,
+                        completedAt = order.completedAt,
+                        status = order.status,
+                        totalAmount = order.totalAmount,
+                        paidAmount = order.paidAmount,
+                        refundPending = order.refundPending,
+                        lines = lines[order.id].orEmpty().sortedBy { it.position }.map { line ->
+                            SyncedSalesLine(
+                                id = line.id,
+                                productName = line.productName,
+                                unitName = line.branchName,
+                                quantity = line.quantity,
+                                unitPrice = line.unitPrice,
+                                lineTotal = line.lineTotal,
+                                position = line.position,
+                                productDeleted = line.productDeleted
+                            )
+                        },
+                        payments = payments[order.id].orEmpty().sortedBy { it.happenedAt }.map { payment ->
+                            SyncedPayment(payment.id, payment.amount, payment.happenedAt, payment.kind)
+                        }
+                    )
+                }
+        }
+    }
+
+    suspend fun applySyncedOrders(orders: List<SyncedSalesOrder>): Int = database.withTransaction {
+        if (orders.isEmpty()) return@withTransaction 0
+        val dao = database.dao()
+        val allProducts = dao.getAllProducts().toMutableList()
+        val branchesByProduct = dao.getAllBranches().groupBy { it.productId }.toMutableMap()
+        var imported = 0
+        for (order in orders) {
+            val orderRow = SalesOrderRecord(
+                id = order.id,
+                customerName = order.customerName,
+                createdAt = order.createdAt,
+                completedAt = order.completedAt,
+                status = order.status,
+                totalAmount = order.totalAmount,
+                paidAmount = order.paidAmount,
+                refundPending = order.refundPending
+            )
+            dao.upsertOrders(listOf(orderRow))
+            val lineRows = order.lines.map { line ->
+                var product = allProducts.firstOrNull {
+                    it.name.equals(line.productName.trim(), ignoreCase = true)
+                }
+                if (product == null) {
+                    product = ProductRecord(
+                        id = UUID.randomUUID().toString(),
+                        name = line.productName.trim(),
+                        active = !line.productDeleted,
+                        createdAt = order.createdAt,
+                        permanentlyDeleted = line.productDeleted,
+                        deletedAt = if (line.productDeleted) order.createdAt else null
+                    )
+                    dao.insertProduct(product)
+                    allProducts += product
+                }
+                var branch = branchesByProduct[product.id].orEmpty().firstOrNull {
+                    it.name.equals(line.unitName.trim(), ignoreCase = true)
+                }
+                if (branch == null) {
+                    val unitType = when (line.unitName.trim().lowercase()) {
+                        "cái" -> UnitType.PIECE
+                        "kg" -> UnitType.WEIGHT
+                        else -> UnitType.OTHER
+                    }
+                    branch = UnitBranchRecord(
+                        id = UUID.randomUUID().toString(),
+                        productId = product.id,
+                        name = line.unitName.trim(),
+                        unitType = unitType.name,
+                        stock = 0.0,
+                        buyPrice = 0L,
+                        sellPrice = line.unitPrice,
+                        lowStockThreshold = if (unitType == UnitType.WEIGHT) 10.0 else 2.0
+                    )
+                    dao.insertBranch(branch)
+                    branchesByProduct[product.id] = branchesByProduct[product.id].orEmpty() + branch
+                }
+                SalesOrderLineRecord(
+                    id = line.id,
+                    orderId = order.id,
+                    branchId = branch.id,
+                    productName = line.productName,
+                    branchName = line.unitName,
+                    quantity = line.quantity,
+                    unitPrice = line.unitPrice,
+                    lineTotal = line.lineTotal,
+                    position = line.position,
+                    productDeleted = line.productDeleted
+                )
+            }
+            if (lineRows.isNotEmpty()) dao.upsertOrderLines(lineRows)
+            val paymentRows = order.payments.map { payment ->
+                OrderPaymentRecord(
+                    id = payment.id,
+                    orderId = order.id,
+                    amount = payment.amount,
+                    happenedAt = payment.happenedAt,
+                    kind = payment.kind
+                )
+            }
+            if (paymentRows.isNotEmpty()) dao.upsertPayments(paymentRows)
+            imported++
+        }
+        imported
     }
 
     suspend fun exportSyncSellPrices(): List<SyncedSellPrice> = database.withTransaction {
@@ -1599,9 +1822,10 @@ class LocalStore(
 
     suspend fun missingSyncUnits(
         entries: List<SyncedMovement>,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        windowDays: Int = MovementSync.DEFAULT_WINDOW_DAYS
     ): List<SyncMissingUnit> {
-        val cutoff = now - MovementSync.WINDOW_MILLIS
+        val cutoff = now - MovementSync.windowMillis(windowDays)
         return database.withTransaction {
             val dao = database.dao()
             val productsByName = LinkedHashMap<String, ProductRecord>()
@@ -1615,7 +1839,8 @@ class LocalStore(
                     it.happenedAt >= cutoff &&
                         it.quantityDelta.isFinite() &&
                         it.quantityDelta != 0.0 &&
-                        it.type in MovementSync.SYNCABLE_TYPES
+                        it.type in MovementSync.SYNCABLE_TYPES &&
+                        it.type !in MovementSync.PRODUCT_ACTION_TYPES
                 }
                 .mapNotNull { entry ->
                     if (!seen.add(syncUnitKey(entry.productName, entry.unitName))) {
@@ -1641,9 +1866,10 @@ class LocalStore(
     suspend fun applySyncedMovements(
         entries: List<SyncedMovement>,
         createMissingUnits: Boolean = false,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        windowDays: Int = MovementSync.DEFAULT_WINDOW_DAYS
     ): SyncApplyResult = database.withTransaction {
-        val cutoff = now - MovementSync.WINDOW_MILLIS
+        val cutoff = now - MovementSync.windowMillis(windowDays)
         val dao = database.dao()
         val productsByName = LinkedHashMap<String, ProductRecord>()
         dao.getAllProducts()
@@ -1655,13 +1881,14 @@ class LocalStore(
             .filter {
                 it.happenedAt >= cutoff &&
                     it.quantityDelta.isFinite() &&
-                    it.quantityDelta != 0.0 &&
-                    it.type in MovementSync.SYNCABLE_TYPES
+                    it.type in MovementSync.SYNCABLE_TYPES &&
+                    (it.quantityDelta != 0.0 || it.type in MovementSync.PRODUCT_ACTION_TYPES)
             }
             .sortedBy { it.happenedAt }
         val createdBranchIds = mutableSetOf<String>()
-        if (createMissingUnits && relevant.isNotEmpty()) {
-            relevant.groupBy { syncUnitKey(it.productName, it.unitName) }
+        if (createMissingUnits && relevant.any { it.type !in MovementSync.PRODUCT_ACTION_TYPES }) {
+            relevant.filter { it.type !in MovementSync.PRODUCT_ACTION_TYPES }
+                .groupBy { syncUnitKey(it.productName, it.unitName) }
                 .forEach { (_, changes) ->
                     val first = changes.first()
                     val productKey = first.productName.trim().lowercase()
@@ -1738,13 +1965,123 @@ class LocalStore(
                 return@forEach
             }
             val product = productsByName[entry.productName.trim().lowercase()]
-            val branch = product?.let { matched ->
+            if (entry.type in MovementSync.PRODUCT_ACTION_TYPES) {
+                if (product == null) {
+                    unmatched++
+                    return@forEach
+                }
+                val receiptBranch = branchesByProduct[product.id]?.firstOrNull()
+                if (receiptBranch == null) {
+                    unmatched++
+                    return@forEach
+                }
+                when (entry.type) {
+                    "FILE_HIDE_PRODUCT" -> deactivateProductInTransaction(
+                        dao,
+                        checkNotNull(dao.getProduct(product.id)),
+                        entry.happenedAt,
+                        recordFileAction = false
+                    )
+                    "FILE_RESTORE_PRODUCT" -> reactivateProductInTransaction(
+                        dao,
+                        checkNotNull(dao.getProduct(product.id)),
+                        entry.happenedAt,
+                        recordFileAction = false
+                    )
+                    "FILE_DELETE_PRODUCT" -> {
+                        dao.permanentlyDeleteProduct(product.id, entry.happenedAt)
+                        dao.setOrderLinesProductDeleted(
+                            branchesByProduct[product.id].orEmpty().map { it.id },
+                            true
+                        )
+                    }
+                }
+                dao.insertMovement(
+                    StockMovementRecord(
+                        id = localId,
+                        branchId = receiptBranch.id,
+                        type = "SYNC_${entry.type}",
+                        quantityDelta = 0.0,
+                        happenedAt = entry.happenedAt,
+                        referenceId = product.id,
+                        syncStatus = "PENDING"
+                    )
+                )
+                existingIds += localId
+                applied++
+                return@forEach
+            }
+            val branchReference = product?.let { matched ->
                 branchesByProduct[matched.id]?.firstOrNull {
                     it.name.equals(entry.unitName, ignoreCase = true)
                 }
             }
+            val branch = branchReference?.let { dao.getBranch(it.id) }
             if (product == null || branch == null) {
                 unmatched++
+                return@forEach
+            }
+            if (entry.type == "PARTIAL_HIDE" || entry.type == "PARTIAL_RESTORE") {
+                val quantity = if (entry.type == "PARTIAL_HIDE") -delta else delta
+                if (quantity <= 0.0 || branch.unitType != entry.unitType ||
+                    (branch.unitType == UnitType.PIECE.name && quantity % 1.0 != 0.0)
+                ) {
+                    skipped++
+                    return@forEach
+                }
+                if (entry.type == "PARTIAL_HIDE") {
+                    if (quantity > branch.stock) {
+                        skipped++
+                        return@forEach
+                    }
+                    val dayStart = archiveDayStart(entry.happenedAt)
+                    removeAvailableBatches(dao, branch.id, quantity)
+                    dao.adjustStock(branch.id, -quantity)
+                    dao.adjustArchivedStock(branch.id, quantity)
+                    dao.updateArchivedAt(
+                        product.id,
+                        product.archivedAt?.takeIf { archiveDayStart(it) == dayStart } ?: dayStart
+                    )
+                    recordArchiveMovement(dao, product.id, branch.id, quantity, entry.happenedAt, dayStart)
+                } else {
+                    if (quantity > branch.archivedStock) {
+                        skipped++
+                        return@forEach
+                    }
+                    dao.adjustArchivedStock(branch.id, -quantity)
+                    dao.adjustStock(branch.id, quantity)
+                    dao.insertBatch(
+                        StockBatchRecord(
+                            id = UUID.randomUUID().toString(),
+                            branchId = branch.id,
+                            receivedAt = entry.happenedAt,
+                            quantityReceived = quantity,
+                            quantityRemaining = quantity,
+                            unitCost = branch.buyPrice,
+                            approvalStatus = "APPROVED"
+                        )
+                    )
+                    dao.updateArchiveMovementType(
+                        product.id,
+                        "ARCHIVE:${product.id}:%",
+                        "RESTORE_ARCHIVE"
+                    )
+                    val stillArchived = dao.getProductBranches(product.id).any { it.archivedStock > 0.0 }
+                    if (!stillArchived) dao.updateArchivedAt(product.id, null)
+                }
+                dao.insertMovement(
+                    StockMovementRecord(
+                        id = localId,
+                        branchId = branch.id,
+                        type = "SYNC_${entry.type}",
+                        quantityDelta = delta,
+                        happenedAt = entry.happenedAt,
+                        referenceId = product.id,
+                        syncStatus = "PENDING"
+                    )
+                )
+                existingIds += localId
+                applied++
                 return@forEach
             }
             if (entry.type == "OPENING" && branch.id !in createdBranchIds) {

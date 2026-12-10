@@ -282,17 +282,24 @@ class KhoViewModel(
         message = "Đã nhập dữ liệu kho; hàng bỏ qua không bị thay đổi và đơn cũ được giữ."
     }
 
-    fun exportSyncFile(uri: Uri, onExported: (() -> Unit)? = null) = performAction {
+    fun exportSyncFile(
+        uri: Uri,
+        windowDays: Int = MovementSync.DEFAULT_WINDOW_DAYS,
+        onExported: (() -> Unit)? = null
+    ) = performAction {
         val counts = withContext(Dispatchers.IO) {
-            val changes = store.exportSyncMovements()
+            val changes = store.exportSyncMovements(windowDays = windowDays)
             val prices = store.exportSyncSellPrices()
-            MovementSync.write(getApplication<Application>(), uri, changes, prices)
-            changes.size to prices.size
+            val orders = store.exportSyncOrders(windowDays = windowDays)
+            MovementSync.write(
+                getApplication<Application>(), uri, changes, prices, orders, windowDays
+            )
+            Triple(changes.size, prices.size, orders.size)
         }
-        message = if (counts.first == 0 && counts.second == 0) {
+        message = if (counts.first == 0 && counts.second == 0 && counts.third == 0) {
             "Không có dữ liệu kho để xuất."
         } else {
-            "Đã xuất ${counts.first} thay đổi kho và ${counts.second} giá bán."
+            "Đã xuất ${counts.first} thay đổi kho, ${counts.second} giá bán và ${counts.third} đơn bán trong $windowDays ngày."
         }
         onExported?.invoke()
     }
@@ -300,18 +307,21 @@ class KhoViewModel(
     fun importSyncFile(uri: Uri, autoCreateMissing: Boolean = false) = performAction {
         val (fileData, missing) = withContext(Dispatchers.IO) {
             val parsed = MovementSync.read(getApplication<Application>(), uri)
-            parsed to store.missingSyncUnits(parsed.movements)
+            parsed to store.missingSyncUnits(parsed.movements, windowDays = parsed.windowDays)
         }
         if (missing.isEmpty() || autoCreateMissing) {
             val (result, priceCount) = withContext(Dispatchers.IO) {
                 val applied = store.applySyncedMovements(
                     fileData.movements,
-                    createMissingUnits = autoCreateMissing
+                    createMissingUnits = autoCreateMissing,
+                    windowDays = fileData.windowDays
                 )
                 val pricesApplied = store.applySyncedSellPrices(fileData.prices)
-                applied to pricesApplied
+                val ordersApplied = store.applySyncedOrders(fileData.orders)
+                Triple(applied, pricesApplied, ordersApplied)
             }
-            message = syncResultMessage(result) + " Đã cập nhật $priceCount giá bán." + if (missing.isNotEmpty() && autoCreateMissing) {
+            message = syncResultMessage(result.first) +
+                " Đã cập nhật ${result.second} giá bán, ${result.third} đơn bán (phạm vi ${fileData.windowDays} ngày)." + if (missing.isNotEmpty() && autoCreateMissing) {
                 " Đã tự tạo ${missing.size} sản phẩm/đơn vị mới."
             } else {
                 ""
@@ -320,7 +330,9 @@ class KhoViewModel(
             syncImportRequest = SyncImportRequest(
                 entries = fileData.movements,
                 missingUnits = missing,
-                prices = fileData.prices
+                prices = fileData.prices,
+                orders = fileData.orders,
+                windowDays = fileData.windowDays
             )
         }
     }
@@ -331,12 +343,18 @@ class KhoViewModel(
         if (dontAskAgain) {
             syncPreferences().edit().putBoolean(SYNC_AUTO_CREATE_KEY, true).apply()
         }
-        val (result, priceCount) = withContext(Dispatchers.IO) {
-            val applied = store.applySyncedMovements(request.entries, createMissingUnits = true)
+        val result = withContext(Dispatchers.IO) {
+            val applied = store.applySyncedMovements(
+                request.entries,
+                createMissingUnits = true,
+                windowDays = request.windowDays
+            )
             val pricesApplied = store.applySyncedSellPrices(request.prices)
-            applied to pricesApplied
+            val ordersApplied = store.applySyncedOrders(request.orders)
+            Triple(applied, pricesApplied, ordersApplied)
         }
-        message = syncResultMessage(result) + ". Đã cập nhật $priceCount giá bán."
+        message = syncResultMessage(result.first) +
+            ". Đã cập nhật ${result.second} giá bán, ${result.third} đơn bán."
     }
 
     fun dismissSyncImport() {

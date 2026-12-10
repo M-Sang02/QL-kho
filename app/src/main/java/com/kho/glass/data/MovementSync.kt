@@ -33,7 +33,9 @@ data class SyncMissingUnit(
 data class SyncImportRequest(
     val entries: List<SyncedMovement>,
     val missingUnits: List<SyncMissingUnit>,
-    val prices: List<SyncedSellPrice> = emptyList()
+    val prices: List<SyncedSellPrice> = emptyList(),
+    val orders: List<SyncedSalesOrder> = emptyList(),
+    val windowDays: Int = MovementSync.DEFAULT_WINDOW_DAYS
 )
 
 data class SyncedSellPrice(
@@ -44,20 +46,57 @@ data class SyncedSellPrice(
 
 data class SyncFileData(
     val movements: List<SyncedMovement>,
-    val prices: List<SyncedSellPrice>
+    val prices: List<SyncedSellPrice>,
+    val orders: List<SyncedSalesOrder> = emptyList(),
+    val windowDays: Int = MovementSync.DEFAULT_WINDOW_DAYS
+)
+
+data class SyncedSalesLine(
+    val id: String,
+    val productName: String,
+    val unitName: String,
+    val quantity: Double,
+    val unitPrice: Long,
+    val lineTotal: Long,
+    val position: Int,
+    val productDeleted: Boolean
+)
+
+data class SyncedPayment(
+    val id: String,
+    val amount: Long,
+    val happenedAt: Long,
+    val kind: String
+)
+
+data class SyncedSalesOrder(
+    val id: String,
+    val customerName: String,
+    val createdAt: Long,
+    val completedAt: Long?,
+    val status: String,
+    val totalAmount: Long,
+    val paidAmount: Long,
+    val refundPending: Long,
+    val lines: List<SyncedSalesLine>,
+    val payments: List<SyncedPayment>
 )
 
 object MovementSync {
     const val MIME_TYPE = "application/json"
     const val MOVEMENT_PREFIX = "SYNC_"
-    const val WINDOW_DAYS = 30
-    val WINDOW_MILLIS: Long = WINDOW_DAYS * 24L * 60L * 60L * 1000L
+    const val DEFAULT_WINDOW_DAYS = 30
+    fun windowMillis(days: Int): Long = days.coerceIn(1, 3650) * 24L * 60L * 60L * 1000L
 
-    // Only plain stock-delta movements sync; archive/delete bookkeeping is
-    // device-local and would leave stock and archived stock out of step.
-    // OPENING travels too, but is applied only for units created during the
-    // import (a unit that already exists locally has its own baseline).
-    val SYNCABLE_TYPES = setOf("OPENING", "RECEIVE", "SALE", "CANCEL_SALE", "RESTORE")
+    // File-only product lifecycle markers carry no quantity delta. Stock
+    // archive bookkeeping stays local; importing HIDE/RESTORE moves the
+    // receiving product's current stock into or out of its archived balance.
+    val PRODUCT_ACTION_TYPES = setOf("FILE_HIDE_PRODUCT", "FILE_RESTORE_PRODUCT", "FILE_DELETE_PRODUCT")
+    val SYNCABLE_TYPES = setOf(
+        "OPENING", "RECEIVE", "SALE", "CANCEL_SALE", "RESTORE",
+        "PARTIAL_HIDE", "PARTIAL_RESTORE"
+    ) +
+        PRODUCT_ACTION_TYPES
 
     private const val MANIFEST_VERSION = 1
     private const val MAX_MOVEMENTS = 20_000
@@ -67,11 +106,13 @@ object MovementSync {
         context: Context,
         destination: Uri,
         movements: List<SyncedMovement>,
-        prices: List<SyncedSellPrice> = emptyList()
+        prices: List<SyncedSellPrice> = emptyList(),
+        orders: List<SyncedSalesOrder> = emptyList(),
+        windowDays: Int = DEFAULT_WINDOW_DAYS
     ) {
         val manifest = JSONObject()
             .put("formatVersion", MANIFEST_VERSION)
-            .put("windowDays", WINDOW_DAYS)
+            .put("windowDays", windowDays.coerceIn(1, 3650))
             .put("exportedAt", System.currentTimeMillis())
         val array = JSONArray()
         movements.forEach { movement ->
@@ -97,6 +138,47 @@ object MovementSync {
             )
         }
         manifest.put("prices", priceArray)
+        val ordersArray = JSONArray()
+        orders.forEach { order ->
+            val lines = JSONArray()
+            order.lines.forEach { line ->
+                lines.put(
+                    JSONObject()
+                        .put("id", line.id)
+                        .put("product", line.productName)
+                        .put("unit", line.unitName)
+                        .put("quantity", line.quantity)
+                        .put("unitPrice", line.unitPrice)
+                        .put("lineTotal", line.lineTotal)
+                        .put("position", line.position)
+                        .put("productDeleted", line.productDeleted)
+                )
+            }
+            val payments = JSONArray()
+            order.payments.forEach { payment ->
+                payments.put(
+                    JSONObject()
+                        .put("id", payment.id)
+                        .put("amount", payment.amount)
+                        .put("at", payment.happenedAt)
+                        .put("kind", payment.kind)
+                )
+            }
+            ordersArray.put(
+                JSONObject()
+                    .put("id", order.id)
+                    .put("customer", order.customerName)
+                    .put("createdAt", order.createdAt)
+                    .put("completedAt", order.completedAt ?: JSONObject.NULL)
+                    .put("status", order.status)
+                    .put("totalAmount", order.totalAmount)
+                    .put("paidAmount", order.paidAmount)
+                    .put("refundPending", order.refundPending)
+                    .put("lines", lines)
+                    .put("payments", payments)
+            )
+        }
+        manifest.put("orders", ordersArray)
         val output = context.contentResolver.openOutputStream(destination, "w")
             ?: throw IOException("Không mở được tệp đồng bộ để ghi.")
         output.buffered().use { it.write(manifest.toString().toByteArray(Charsets.UTF_8)) }
@@ -167,6 +249,64 @@ object MovementSync {
                 prices += SyncedSellPrice(product, unit, price)
             }
         }
-        return SyncFileData(parsed, prices)
+        val orders = mutableListOf<SyncedSalesOrder>()
+        manifest.optJSONArray("orders")?.let { ordersArray ->
+            require(ordersArray.length() <= MAX_MOVEMENTS) { "Tệp đồng bộ có quá nhiều đơn bán." }
+            for (index in 0 until ordersArray.length()) {
+                val item = ordersArray.optJSONObject(index)
+                    ?: throw IOException("Đơn bán trong tệp không hợp lệ.")
+                val id = item.optString("id").trim()
+                val customer = item.optString("customer", "Khách lẻ")
+                val createdAt = item.optLong("createdAt", 0L)
+                val completedAt = if (item.isNull("completedAt")) null else item.optLong("completedAt", 0L)
+                val status = item.optString("status")
+                val total = item.optLong("totalAmount", -1L)
+                val paid = item.optLong("paidAmount", -1L)
+                val refundPending = item.optLong("refundPending", 0L)
+                require(id.isNotBlank() && createdAt > 0L && status in setOf("UNPAID", "PARTIALLY_PAID", "COMPLETED", "CANCELLED") &&
+                    total >= 0L && paid >= 0L && refundPending >= 0L
+                ) { "Đơn bán trong tệp thiếu dữ liệu hợp lệ." }
+                val linesJson = item.optJSONArray("lines") ?: JSONArray()
+                require(linesJson.length() <= MAX_MOVEMENTS) { "Đơn bán có quá nhiều sản phẩm." }
+                val lines = List(linesJson.length()) { lineIndex ->
+                    val line = linesJson.optJSONObject(lineIndex)
+                        ?: throw IOException("Dòng sản phẩm trong đơn không hợp lệ.")
+                    val quantity = line.optDouble("quantity", Double.NaN)
+                    val lineId = line.optString("id").trim()
+                    val product = line.optString("product").trim()
+                    val unit = line.optString("unit").trim()
+                    val unitPrice = line.optLong("unitPrice", -1L)
+                    val lineTotal = line.optLong("lineTotal", -1L)
+                    val position = line.optInt("position", lineIndex)
+                    require(lineId.isNotBlank() && product.isNotBlank() && unit.isNotBlank() &&
+                        quantity.isFinite() && quantity > 0.0 && unitPrice >= 0L && lineTotal >= 0L
+                    ) { "Dòng sản phẩm trong đơn không hợp lệ." }
+                    SyncedSalesLine(
+                        lineId, product, unit, quantity, unitPrice, lineTotal,
+                        position, line.optBoolean("productDeleted", false)
+                    )
+                }
+                val paymentsJson = item.optJSONArray("payments") ?: JSONArray()
+                require(paymentsJson.length() <= MAX_MOVEMENTS) { "Đơn bán có quá nhiều lần thanh toán." }
+                val payments = List(paymentsJson.length()) { paymentIndex ->
+                    val payment = paymentsJson.optJSONObject(paymentIndex)
+                        ?: throw IOException("Khoản thanh toán trong đơn không hợp lệ.")
+                    val paymentId = payment.optString("id").trim()
+                    val amount = payment.optLong("amount", -1L)
+                    val at = payment.optLong("at", 0L)
+                    val kind = payment.optString("kind")
+                    require(paymentId.isNotBlank() && amount > 0L && at > 0L && kind in setOf("PAYMENT", "REFUND")) {
+                        "Khoản thanh toán trong đơn không hợp lệ."
+                    }
+                    SyncedPayment(paymentId, amount, at, kind)
+                }
+                orders += SyncedSalesOrder(
+                    id, customer, createdAt, completedAt, status, total, paid,
+                    refundPending, lines, payments
+                )
+            }
+        }
+        val windowDays = manifest.optInt("windowDays", DEFAULT_WINDOW_DAYS).coerceIn(1, 3650)
+        return SyncFileData(parsed, prices, orders, windowDays)
     }
 }
