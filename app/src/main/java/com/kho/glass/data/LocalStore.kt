@@ -387,7 +387,31 @@ interface KhoDao {
     suspend fun restoreExpiredProduct(productId: String)
 
     @Query("UPDATE products SET archivedAt = :archivedAt WHERE id = :productId")
-    suspend fun updateArchivedAt(productId: String, archivedAt: Long)
+    suspend fun updateArchivedAt(productId: String, archivedAt: Long?)
+
+    @Query("DELETE FROM order_line_batch_allocations")
+    suspend fun clearOrderLineBatchAllocations()
+
+    @Query("DELETE FROM order_payments")
+    suspend fun clearOrderPayments()
+
+    @Query("DELETE FROM sales_order_lines")
+    suspend fun clearSalesOrderLines()
+
+    @Query("DELETE FROM sales_orders")
+    suspend fun clearSalesOrders()
+
+    @Query("DELETE FROM stock_movements")
+    suspend fun clearStockMovements()
+
+    @Query("DELETE FROM stock_batches")
+    suspend fun clearStockBatches()
+
+    @Query("DELETE FROM unit_branches")
+    suspend fun clearUnitBranches()
+
+    @Query("DELETE FROM products")
+    suspend fun clearProducts()
 
     @Query("UPDATE unit_branches SET archivedStock = archivedStock + :delta WHERE id = :branchId")
     suspend fun adjustArchivedStock(branchId: String, delta: Double)
@@ -1231,6 +1255,51 @@ class LocalStore(
             dao.permanentlyDeleteAllProducts(now)
         }
         finalizePermanentDeletion(productIds)
+    }
+
+    suspend fun clearAllHistory() {
+        database.withTransaction {
+            val dao = database.dao()
+            dao.clearOrderLineBatchAllocations()
+            dao.clearOrderPayments()
+            dao.clearSalesOrderLines()
+            dao.clearSalesOrders()
+            dao.clearStockMovements()
+            dao.clearStockBatches()
+            // Keep current on-hand quantities usable after removing receipt history.
+            dao.getAllBranches().forEach { branch ->
+                if (branch.stock > 0.0) {
+                    dao.insertBatch(
+                        StockBatchRecord(
+                            id = UUID.randomUUID().toString(),
+                            branchId = branch.id,
+                            receivedAt = System.currentTimeMillis(),
+                            quantityReceived = branch.stock,
+                            quantityRemaining = branch.stock,
+                            unitCost = branch.buyPrice,
+                            approvalStatus = "APPROVED"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun clearAllWarehouseData() {
+        val imagePaths = database.dao().getProductImagePaths() +
+            database.dao().getAdditionalProductImagePaths().flatMap { it.decodeImagePaths() }
+        database.withTransaction {
+            val dao = database.dao()
+            dao.clearOrderLineBatchAllocations()
+            dao.clearOrderPayments()
+            dao.clearSalesOrderLines()
+            dao.clearSalesOrders()
+            dao.clearStockMovements()
+            dao.clearStockBatches()
+            dao.clearUnitBranches()
+            dao.clearProducts()
+        }
+        deleteProductImages(imagePaths.distinct())
     }
 
     suspend fun hidePartialStock(productId: String, branchId: String, quantity: Double) {

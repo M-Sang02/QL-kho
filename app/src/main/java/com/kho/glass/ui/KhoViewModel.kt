@@ -277,6 +277,16 @@ class KhoViewModel(
         message = "Đã xóa toàn bộ sản phẩm khỏi danh sách; lịch sử đơn và xuất nhập được giữ lại."
     }
 
+    fun clearAllHistory() = performAction {
+        store.clearAllHistory()
+        message = "Đã xóa lịch sử bán hàng, nhập xuất và tồn kho; sản phẩm cùng số lượng hiện tại vẫn được giữ."
+    }
+
+    fun clearAllWarehouseData() = performAction {
+        store.clearAllWarehouseData()
+        message = "Đã xóa toàn bộ dữ liệu kho, sản phẩm, tồn kho, bán hàng, nhập xuất và lịch sử."
+    }
+
     fun importInventory(decisions: List<InventoryImportDecision>) = performAction {
         store.importInventory(decisions)
         message = "Đã nhập dữ liệu kho; hàng bỏ qua không bị thay đổi và đơn cũ được giữ."
@@ -310,7 +320,7 @@ class KhoViewModel(
             parsed to store.missingSyncUnits(parsed.movements, windowDays = parsed.windowDays)
         }
         if (missing.isEmpty() || autoCreateMissing) {
-            val (result, priceCount) = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 val applied = store.applySyncedMovements(
                     fileData.movements,
                     createMissingUnits = autoCreateMissing,

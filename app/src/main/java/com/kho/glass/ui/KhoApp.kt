@@ -1522,6 +1522,8 @@ fun KhoApp(
                         onImportSyncFile = { uri -> vm.importSyncFile(uri, syncAutoCreateMissing) },
                         onShareSyncFile = ::shareSyncFile,
                         onDeleteAllProducts = vm::permanentlyDeleteAllProducts,
+                        onClearAllHistory = vm::clearAllHistory,
+                        onClearAllWarehouseData = vm::clearAllWarehouseData,
                         lowStockNotificationsEnabled = lowStockNotificationsEnabled,
                         onLowStockNotificationsChange = { lowStockNotificationsEnabled = it },
                         syncAutoCreateMissing = syncAutoCreateMissing,
@@ -6618,6 +6620,8 @@ private fun SettingsScreen(
     onImportSyncFile: (Uri) -> Unit,
     onShareSyncFile: () -> Unit,
     onDeleteAllProducts: () -> Unit,
+    onClearAllHistory: () -> Unit,
+    onClearAllWarehouseData: () -> Unit,
     lowStockNotificationsEnabled: Boolean,
     onLowStockNotificationsChange: (Boolean) -> Unit,
     syncAutoCreateMissing: Boolean,
@@ -6651,7 +6655,8 @@ private fun SettingsScreen(
     var decidingShareRequest by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<List<InventoryBackupProduct>?>(null) }
     var pickerTarget by remember { mutableStateOf<String?>(null) }
-    var confirmDeleteAll by remember { mutableStateOf(false) }
+    var showAdvancedDeleteDialog by remember { mutableStateOf(false) }
+    var pendingAdvancedDelete by remember { mutableStateOf<String?>(null) }
     var pendingSettingsRestore by remember { mutableStateOf<SettingsBackupData?>(null) }
     var syncWindowDaysInput by remember(syncWindowDays) { mutableStateOf(syncWindowDays.toString()) }
 
@@ -7506,15 +7511,12 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    "Xóa toàn bộ sản phẩm khỏi danh sách kho. Lịch sử xuất nhập và đơn hàng cũ vẫn được giữ."
-                )
                 OutlinedButton(
-                    onClick = { confirmDeleteAll = true },
+                    onClick = { showAdvancedDeleteDialog = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.DeleteForever, contentDescription = null)
-                    Text("  Xóa toàn bộ sản phẩm")
+                    Text("  Xóa nâng cao")
                 }
             }
         }
@@ -7602,26 +7604,65 @@ private fun SettingsScreen(
             }
         )
     }
-    if (confirmDeleteAll) {
+    if (showAdvancedDeleteDialog) {
         GlassAlertDialog(
-            onDismissRequest = { confirmDeleteAll = false },
-            title = { DialogTitleWithClose("Xóa toàn bộ sản phẩm?") { confirmDeleteAll = false } },
+            onDismissRequest = { showAdvancedDeleteDialog = false },
+            title = { DialogTitleWithClose("Xóa nâng cao") { showAdvancedDeleteDialog = false } },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Chọn dữ liệu cần xóa trong kho hiện tại:")
+                    OutlinedButton(
+                        onClick = { showAdvancedDeleteDialog = false; pendingAdvancedDelete = "products" },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Xóa tất cả sản phẩm") }
+                    OutlinedButton(
+                        onClick = { showAdvancedDeleteDialog = false; pendingAdvancedDelete = "history" },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Xóa tất cả lịch sử") }
+                    OutlinedButton(
+                        onClick = { showAdvancedDeleteDialog = false; pendingAdvancedDelete = "all" },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Xóa tất cả dữ liệu kho") }
+                    TextButton(onClick = { showAdvancedDeleteDialog = false }) { Text("Đóng") }
+                }
+            }
+        )
+    }
+    pendingAdvancedDelete?.let { deleteAction ->
+        GlassAlertDialog(
+            onDismissRequest = { pendingAdvancedDelete = null },
+            title = {
+                DialogTitleWithClose(
+                    when (deleteAction) {
+                        "products" -> "Xóa tất cả sản phẩm?"
+                        "history" -> "Xóa tất cả lịch sử?"
+                        else -> "Xóa tất cả dữ liệu kho?"
+                    }
+                ) { pendingAdvancedDelete = null }
+            },
             text = {
                 Text(
-                    "Bạn có chắc muốn xóa hẳn tất cả sản phẩm và ảnh khỏi danh sách? " +
-                        "Lịch sử đơn hàng và xuất nhập kho vẫn được giữ."
+                    when (deleteAction) {
+                        "products" -> "Sản phẩm sẽ bị xóa khỏi kho; lịch sử bán hàng và nhập xuất được giữ lại."
+                        "history" -> "Lịch sử bán hàng và nhập xuất sẽ bị xóa. Sản phẩm và số lượng tồn hiện tại được giữ lại."
+                        else -> "Toàn bộ sản phẩm, tồn kho, lịch sử nhập xuất, đơn bán và dữ liệu kho hiện tại sẽ bị xóa."
+                    }
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onDeleteAllProducts()
-                        confirmDeleteAll = false
+                        when (deleteAction) {
+                            "products" -> onDeleteAllProducts()
+                            "history" -> onClearAllHistory()
+                            else -> onClearAllWarehouseData()
+                        }
+                        pendingAdvancedDelete = null
                     }
-                ) { Text("Có, xóa") }
+                ) { Text("Xóa") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeleteAll = false }) { Text("Không") }
+                TextButton(onClick = { pendingAdvancedDelete = null }) { Text("Hủy") }
             }
         )
     }
