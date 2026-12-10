@@ -7623,8 +7623,10 @@ private fun SettingsScreen(
                         onClick = { showAdvancedDeleteDialog = false; pendingAdvancedDelete = "all" },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Xóa tất cả dữ liệu kho") }
-                    TextButton(onClick = { showAdvancedDeleteDialog = false }) { Text("Đóng") }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAdvancedDeleteDialog = false }) { Text("Đóng") }
             }
         )
     }
