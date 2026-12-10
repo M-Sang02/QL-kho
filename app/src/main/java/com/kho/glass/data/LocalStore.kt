@@ -1563,6 +1563,37 @@ class LocalStore(
         }
     }
 
+    suspend fun exportSyncSellPrices(): List<SyncedSellPrice> = database.withTransaction {
+        val branches = database.dao().getAllBranches().associateBy { it.id }
+        database.dao().getAllProducts()
+            .filterNot { it.permanentlyDeleted }
+            .flatMap { product ->
+                branches.values.filter { it.productId == product.id }.map { branch ->
+                    SyncedSellPrice(product.name, branch.name, branch.sellPrice)
+                }
+            }
+    }
+
+    suspend fun applySyncedSellPrices(prices: List<SyncedSellPrice>): Int = database.withTransaction {
+        val dao = database.dao()
+        val products = dao.getAllProducts()
+            .filterNot { it.permanentlyDeleted }
+            .associateBy { it.name.trim().lowercase() }
+        val branches = dao.getAllBranches().groupBy { it.productId }
+        var applied = 0
+        prices.forEach { price ->
+            val product = products[price.productName.trim().lowercase()] ?: return@forEach
+            val branch = branches[product.id]?.firstOrNull {
+                it.name.equals(price.unitName.trim(), ignoreCase = true)
+            } ?: return@forEach
+            if (price.sellPrice >= 0L) {
+                dao.updateSellPrice(branch.id, price.sellPrice)
+                applied++
+            }
+        }
+        applied
+    }
+
     private fun syncUnitKey(productName: String, unitName: String): String =
         productName.trim().lowercase() + "\u0000" + unitName.trim().lowercase()
 

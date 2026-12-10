@@ -41,6 +41,8 @@ import java.util.UUID
 fun KhoRoot(
     sharedImageUri: Uri? = null,
     onSharedImageHandled: () -> Unit = {},
+    sharedFileUri: Uri? = null,
+    onSharedFileHandled: () -> Unit = {},
     sharedText: String? = null,
     onSharedTextHandled: () -> Unit = {},
     shortcutAction: String? = null,
@@ -169,6 +171,8 @@ fun KhoRoot(
             },
             sharedImageUri = sharedImageUri,
             onSharedImageHandled = onSharedImageHandled,
+            sharedFileUri = sharedFileUri,
+            onSharedFileHandled = onSharedFileHandled,
             sharedText = sharedText,
             onSharedTextHandled = onSharedTextHandled,
             shortcutAction = shortcutAction,

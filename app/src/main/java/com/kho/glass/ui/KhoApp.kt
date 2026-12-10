@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Size
 import android.os.Build
 import android.os.SystemClock
@@ -213,10 +214,14 @@ import android.widget.Toast
 import coil.compose.AsyncImage
 import com.kho.glass.data.InventoryBackup
 import com.kho.glass.data.InventoryBackupProduct
+import com.kho.glass.data.FileExportNames
 import com.kho.glass.data.DuplicateImportAction
 import com.kho.glass.data.InventoryImportDecision
 import com.kho.glass.data.LocalStore
 import com.kho.glass.data.MovementSync
+import com.kho.glass.data.SettingsBackup
+import com.kho.glass.data.SettingsBackupData
+import com.kho.glass.data.SettingsQrAccount
 import com.kho.glass.data.StockMovementView
 import com.kho.glass.data.Product
 import com.kho.glass.data.SalesOrder
@@ -311,6 +316,8 @@ fun KhoApp(
     onSignOut: (() -> Unit)? = null,
     sharedImageUri: Uri? = null,
     onSharedImageHandled: () -> Unit = {},
+    sharedFileUri: Uri? = null,
+    onSharedFileHandled: () -> Unit = {},
     sharedText: String? = null,
     onSharedTextHandled: () -> Unit = {},
     shortcutAction: String? = null,
@@ -334,10 +341,12 @@ fun KhoApp(
     }
     val preferences = remember(context) {
         context.getSharedPreferences("kho-glass-preferences", Context.MODE_PRIVATE).also {
-            if (!it.getBoolean("glass_effect_default_off_migrated", false)) {
+            if (!it.getBoolean("glass_effect_defaults_v2_migrated", false)) {
                 it.edit()
-                    .putBoolean("glass_effect_enabled", false)
-                    .putBoolean("glass_effect_default_off_migrated", true)
+                    .putBoolean("glass_effect_enabled", true)
+                    .putFloat("glass_blur_dp", 10f)
+                    .putFloat("glass_alpha", 0.80f)
+                    .putBoolean("glass_effect_defaults_v2_migrated", true)
                     .apply()
             }
         }
@@ -420,9 +429,9 @@ fun KhoApp(
                     .coerceIn(48f, 72f),
                 bottomTabSpacingDp = preferences.getFloat("bottom_tab_spacing_dp", 10f)
                     .coerceIn(0f, 24f),
-                glassEffectEnabled = preferences.getBoolean("glass_effect_enabled", false),
-                glassBlurDp = preferences.getFloat("glass_blur_dp", 18f).coerceIn(0f, 30f),
-                glassBackgroundAlpha = preferences.getFloat("glass_alpha", 0.32f)
+                glassEffectEnabled = preferences.getBoolean("glass_effect_enabled", true),
+                glassBlurDp = preferences.getFloat("glass_blur_dp", 10f).coerceIn(0f, 30f),
+                glassBackgroundAlpha = preferences.getFloat("glass_alpha", 0.80f)
                     .coerceIn(0f, 1f)
             )
         )
@@ -508,6 +517,7 @@ fun KhoApp(
     var confirmBulkArchiveDelete by remember { mutableStateOf(false) }
     var pendingArchiveDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var showSyncChooser by remember { mutableStateOf(false) }
+    var incomingInventoryImport by remember { mutableStateOf<List<InventoryBackupProduct>?>(null) }
     var sortField by remember(preferences, selectedWarehouseId) {
         mutableStateOf(
             SortField.entries.firstOrNull {
@@ -711,6 +721,15 @@ fun KhoApp(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importSyncFile(uri, syncAutoCreateMissing)
+    }
+
+    fun shareSyncFile() {
+        try {
+            val uri = createShareDestination(context, FileExportNames.sync())
+            vm.exportSyncFile(uri) { launchFileShare(context, uri, MovementSync.MIME_TYPE) }
+        } catch (failure: Exception) {
+            vm.message = "Không thể tạo tệp chia sẻ: ${failure.localizedMessage ?: "lỗi tệp"}"
+        }
     }
 
     fun openProductFilter(filter: ProductFilter) {
@@ -938,6 +957,27 @@ fun KhoApp(
             joinWarehouseDialog = true
         }
         onSharedTextHandled()
+    }
+
+    LaunchedEffect(sharedFileUri) {
+        val uri = sharedFileUri ?: return@LaunchedEffect
+        val fileName = contentDisplayName(context, uri).orEmpty().lowercase(Locale.ROOT)
+        try {
+            when {
+                fileName.startsWith("qlkho_s.luu") && fileName.endsWith(".zip") -> {
+                    incomingInventoryImport = withContext(Dispatchers.IO) {
+                        InventoryBackup.read(context, uri)
+                    }
+                }
+                fileName.startsWith("qlkho_d.bo") && fileName.endsWith(".json") ->
+                    vm.importSyncFile(uri, syncAutoCreateMissing)
+                else -> vm.message = "Tệp không đúng. Chỉ nhận qlkho_s.luu (sao lưu) hoặc qlkho_d.bo (đồng bộ)."
+            }
+        } catch (failure: Exception) {
+            vm.message = "Không nhận được tệp: ${failure.localizedMessage ?: "định dạng hoặc nội dung không hợp lệ"}"
+        } finally {
+            onSharedFileHandled()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -1447,6 +1487,17 @@ fun KhoApp(
                         },
                         appearance = appearance,
                         products = products,
+                        settingsBackupValues = collectSettingsBackupValues(preferences, warehousePreferencesPrefix),
+                        qrBackupAccounts = receiveQrEntries.map { entry ->
+                            SettingsQrAccount(
+                                id = entry.id,
+                                recipientName = entry.recipientName,
+                                accountNumber = entry.accountNumber,
+                                bankName = entry.bankName,
+                                note = entry.note,
+                                imagePath = entry.imagePath
+                            )
+                        },
                         onAppNameChange = { name ->
                             warehouses = warehouses.map { warehouse ->
                                 if (warehouse.id == selectedWarehouseId) {
@@ -1457,13 +1508,68 @@ fun KhoApp(
                         onAppearanceChange = { appearance = it },
                         onBackupMessage = { vm.message = it },
                         onImport = vm::importInventory,
-                        onExportSyncFile = vm::exportSyncFile,
+                        onExportSyncFile = { uri -> vm.exportSyncFile(uri) },
                         onImportSyncFile = { uri -> vm.importSyncFile(uri, syncAutoCreateMissing) },
+                        onShareSyncFile = ::shareSyncFile,
                         onDeleteAllProducts = vm::permanentlyDeleteAllProducts,
                         lowStockNotificationsEnabled = lowStockNotificationsEnabled,
                         onLowStockNotificationsChange = { lowStockNotificationsEnabled = it },
                         syncAutoCreateMissing = syncAutoCreateMissing,
-                        onSyncAutoCreateMissingChange = { syncAutoCreateMissing = it }
+                        onSyncAutoCreateMissingChange = { syncAutoCreateMissing = it },
+                        onApplySettingsBackup = { backup ->
+                            val editor = preferences.edit()
+                            backup.settings.forEach { (key, value) ->
+                                val preferenceKey = if (key.startsWith("ui.")) {
+                                    "${warehousePreferencesPrefix}${key.removePrefix("ui.")}"
+                                } else key
+                                when (key) {
+                                    "theme_mode", "background_hex", "button_hex", "secondary_hex", "text_hex" -> editor.putString(key, value)
+                                    "custom_text_enabled", "glass_effect_enabled", "low_stock_notifications_enabled",
+                                    KhoViewModel.SYNC_AUTO_CREATE_KEY -> editor.putBoolean(key, value.toBoolean())
+                                    "bottom_tab_height_dp", "bottom_tab_spacing_dp", "glass_blur_dp", "glass_alpha" ->
+                                        value.toFloatOrNull()?.let { editor.putFloat(key, it) }
+                                    "ui.sort_field", "ui.unit_filter" -> editor.putString(preferenceKey, value)
+                                    "ui.sort_ascending" -> editor.putBoolean(preferenceKey, value.toBoolean())
+                                    "ui.add_fab_x", "ui.add_fab_y", "ui.filter_fab_x", "ui.filter_fab_y",
+                                    "ui.qr_fab_x", "ui.qr_fab_y" ->
+                                        value.toFloatOrNull()?.let { editor.putFloat(preferenceKey, it) }
+                                }
+                            }
+                            editor.apply()
+                            appearance = appearance.copy(
+                                mode = ThemeMode.entries.firstOrNull { it.name == backup.settings["theme_mode"] } ?: appearance.mode,
+                                backgroundHex = backup.settings["background_hex"] ?: appearance.backgroundHex,
+                                buttonHex = backup.settings["button_hex"] ?: appearance.buttonHex,
+                                secondaryHex = backup.settings["secondary_hex"] ?: appearance.secondaryHex,
+                                textHex = backup.settings["text_hex"] ?: appearance.textHex,
+                                customTextEnabled = backup.settings["custom_text_enabled"]?.toBoolean() ?: appearance.customTextEnabled,
+                                bottomTabHeightDp = backup.settings["bottom_tab_height_dp"]?.toFloatOrNull()?.coerceIn(48f, 72f) ?: appearance.bottomTabHeightDp,
+                                bottomTabSpacingDp = backup.settings["bottom_tab_spacing_dp"]?.toFloatOrNull()?.coerceIn(0f, 24f) ?: appearance.bottomTabSpacingDp,
+                                glassEffectEnabled = backup.settings["glass_effect_enabled"]?.toBoolean() ?: appearance.glassEffectEnabled,
+                                glassBlurDp = backup.settings["glass_blur_dp"]?.toFloatOrNull()?.coerceIn(0f, 30f) ?: appearance.glassBlurDp,
+                                glassBackgroundAlpha = backup.settings["glass_alpha"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: appearance.glassBackgroundAlpha
+                            )
+                            lowStockNotificationsEnabled = backup.settings["low_stock_notifications_enabled"]?.toBoolean() ?: lowStockNotificationsEnabled
+                            syncAutoCreateMissing = backup.settings[KhoViewModel.SYNC_AUTO_CREATE_KEY]?.toBoolean() ?: syncAutoCreateMissing
+                            sortField = backup.settings["ui.sort_field"]?.let { saved ->
+                                SortField.entries.firstOrNull { it.name == saved }
+                            } ?: sortField
+                            unitFilter = backup.settings["ui.unit_filter"]?.let { saved ->
+                                StockUnitFilter.entries.firstOrNull { it.name == saved }
+                            } ?: unitFilter
+                            sortAscending = backup.settings["ui.sort_ascending"]?.toBoolean() ?: sortAscending
+                            fabX = backup.settings["ui.add_fab_x"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: fabX
+                            fabY = backup.settings["ui.add_fab_y"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: fabY
+                            filterFabX = backup.settings["ui.filter_fab_x"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: filterFabX
+                            filterFabY = backup.settings["ui.filter_fab_y"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: filterFabY
+                            qrX = backup.settings["ui.qr_fab_x"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: qrX
+                            qrY = backup.settings["ui.qr_fab_y"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: qrY
+                            warehouses = warehouses.map { if (it.id == selectedWarehouseId) it.copy(name = backup.warehouseName) else it }
+                            receiveQrEntries = backup.qrAccounts.map { account ->
+                                ReceiveQrEntry(account.id, account.recipientName, account.accountNumber, account.bankName, account.imagePath, account.note)
+                            }
+                            vm.message = "Đã phục hồi cài đặt, tên kho và thông tin mã QR."
+                        }
                     )
                     6 -> SearchScreen(
                         products = products,
@@ -2270,39 +2376,67 @@ fun KhoApp(
                 onDismissRequest = { showSyncChooser = false },
                 title = { DialogTitleWithClose("Đồng bộ qua tệp") { showSyncChooser = false } },
                 text = {
-                    Text(
-                        "Tệp đồng bộ chứa các thay đổi kho trong 30 ngày gần nhất. " +
-                            "Xuất tệp ở máy này rồi nhập ở máy kia (và ngược lại) để cộng dồn thay đổi."
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showSyncChooser = false
-                        menuSyncExportLauncher.launch("QL-kho-dong-bo-30-ngay.json")
-                    }) {
-                        Icon(Icons.Default.Download, contentDescription = null)
-                        Text(" Xuất tệp")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        showSyncChooser = false
-                        menuSyncImportLauncher.launch(
-                            arrayOf(
-                                MovementSync.MIME_TYPE,
-                                "application/octet-stream",
-                                "*/*"
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "Tệp đồng bộ gồm thay đổi kho trong 30 ngày gần nhất và giá bán. " +
+                                "Chia sẻ sang máy kia rồi nhận tệp để cập nhật."
                         )
-                    }) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null)
-                        Text(" Nhập tệp")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    showSyncChooser = false
+                                    menuSyncExportLauncher.launch(FileExportNames.sync())
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null)
+                                Text(" Xuất file")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    showSyncChooser = false
+                                    shareSyncFile()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null)
+                                Text(" Chia sẻ")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showSyncChooser = false
+                                menuSyncImportLauncher.launch(
+                                    arrayOf(MovementSync.MIME_TYPE, "application/octet-stream", "*/*")
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null)
+                            Text(" Nhập file")
+                        }
                     }
-                }
+                },
+                confirmButton = {},
+                dismissButton = {}
             )
         }
 
         val syncRequest = vm.syncImportRequest
+        incomingInventoryImport?.let { imported ->
+            InventoryImportDialog(
+                imported = imported,
+                existingProducts = products,
+                onDismiss = {
+                    try { InventoryBackup.deleteImportedImages(imported) } catch (_: IOException) { }
+                    incomingInventoryImport = null
+                },
+                onConfirm = { decisions ->
+                    vm.importInventory(decisions)
+                    incomingInventoryImport = null
+                }
+            )
+        }
         if (syncRequest != null) {
             val missing = syncRequest.missingUnits
             var syncDontAskAgain by remember(syncRequest) { mutableStateOf(false) }
@@ -3819,7 +3953,7 @@ private fun SearchScreen(
                     val sellPriceText = product.branches
                         .filterFor(unitFilter)
                         .joinToString(" · ") { branch ->
-                            "Bán ${money(branch.sellPrice)}"
+                            "Bán ${money(branch.sellPrice)} / ${branch.name}"
                         }
                     val stockColor = productStockColor(product, unitFilter)
                         .takeUnless { it == Color.Unspecified }
@@ -6448,11 +6582,15 @@ private fun SettingsScreen(
     onImport: (List<InventoryImportDecision>) -> Unit,
     onExportSyncFile: (Uri) -> Unit,
     onImportSyncFile: (Uri) -> Unit,
+    onShareSyncFile: () -> Unit,
     onDeleteAllProducts: () -> Unit,
     lowStockNotificationsEnabled: Boolean,
     onLowStockNotificationsChange: (Boolean) -> Unit,
     syncAutoCreateMissing: Boolean,
-    onSyncAutoCreateMissingChange: (Boolean) -> Unit
+    onSyncAutoCreateMissingChange: (Boolean) -> Unit,
+    settingsBackupValues: Map<String, String>,
+    qrBackupAccounts: List<SettingsQrAccount>,
+    onApplySettingsBackup: (SettingsBackupData) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -6478,6 +6616,35 @@ private fun SettingsScreen(
     var pendingImport by remember { mutableStateOf<List<InventoryBackupProduct>?>(null) }
     var pickerTarget by remember { mutableStateOf<String?>(null) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
+    var pendingSettingsRestore by remember { mutableStateOf<SettingsBackupData?>(null) }
+
+    val settingsExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) scope.launch {
+            working = true
+            try {
+                withContext(Dispatchers.IO) {
+                    SettingsBackup.write(context, uri, appName, settingsBackupValues, qrBackupAccounts)
+                }
+                onBackupMessage("Đã sao lưu cài đặt, tên kho và thông tin mã QR.")
+            } catch (failure: Exception) {
+                onBackupMessage("Không sao lưu được cài đặt: ${failure.localizedMessage ?: "lỗi tệp"}")
+            } finally { working = false }
+        }
+    }
+    val settingsImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) scope.launch {
+            working = true
+            try {
+                pendingSettingsRestore = withContext(Dispatchers.IO) { SettingsBackup.read(context, uri) }
+            } catch (failure: Exception) {
+                onBackupMessage("Không đọc được tệp cài đặt: ${failure.localizedMessage ?: "tệp không hợp lệ"}")
+            } finally { working = false }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -6645,6 +6812,52 @@ private fun SettingsScreen(
             }
         }
         item { Text("Cài đặt ứng dụng", style = MaterialTheme.typography.headlineSmall) }
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Settings, contentDescription = null)
+                    Text("  Sao lưu/phục hồi cài đặt", style = MaterialTheme.typography.titleMedium)
+                }
+                Text("Chỉ gồm giao diện, tùy chọn ứng dụng, tên kho và mã QR/thông tin nhận tiền. Tách riêng với dữ liệu sản phẩm và tệp đồng bộ.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { settingsExportLauncher.launch(FileExportNames.settings()) },
+                        enabled = !working,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Xuất cài đặt") }
+                    OutlinedButton(
+                        onClick = { settingsImportLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*")) },
+                        enabled = !working,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Nhập cài đặt") }
+                }
+            }
+            pendingSettingsRestore?.let { backup ->
+                GlassAlertDialog(
+                    onDismissRequest = {
+                        SettingsBackup.deleteImportedImages(backup)
+                        pendingSettingsRestore = null
+                    },
+                    title = { DialogTitleWithClose("Phục hồi cài đặt?") {
+                        SettingsBackup.deleteImportedImages(backup)
+                        pendingSettingsRestore = null
+                    } },
+                    text = { Text("Sẽ áp dụng cài đặt, đổi tên kho thành “${backup.warehouseName}” và thay danh sách QR bằng ${backup.qrAccounts.size} mục trong tệp.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            onApplySettingsBackup(backup)
+                            pendingSettingsRestore = null
+                        }) { Text("Phục hồi") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            SettingsBackup.deleteImportedImages(backup)
+                            pendingSettingsRestore = null
+                        }) { Text("Hủy") }
+                    }
+                )
+            }
+        }
         item {
             GlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6969,7 +7182,7 @@ private fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Hiệu ứng kính mờ", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Mặc định tắt. Bật để làm mờ nội dung phía sau thanh tab nổi, các nút QR/Thêm/Lọc và menu ngăn kéo trên Android 12 trở lên; máy cũ hơn dùng nền giả kính.",
+                                "Mặc định bật với độ mờ 10 dp và nền trong suốt 20%; áp dụng cho thanh tab, các nút QR/Thêm/Lọc và menu ngăn kéo.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -7097,13 +7310,34 @@ private fun SettingsScreen(
                     "ZIP gồm tên hàng, đơn vị, tồn hiện tại, giá nhập/bán và ảnh. " +
                         "Khi trùng tên, bạn chọn bỏ qua, cập nhật tồn nhưng giữ giá hiện tại, hoặc tạo sản phẩm mới."
                 )
-                Button(
-                    onClick = { exportLauncher.launch("QL-kho-sao-luu.zip") },
-                    enabled = !working,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Backup, contentDescription = null)
-                    Text("  Xuất file ZIP")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { exportLauncher.launch(FileExportNames.inventory()) },
+                        enabled = !working,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Backup, contentDescription = null)
+                        Text("  Xuất file")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                working = true
+                                try {
+                                    val uri = createShareDestination(context, FileExportNames.inventory())
+                                    withContext(Dispatchers.IO) { InventoryBackup.write(context, uri, products) }
+                                    launchFileShare(context, uri, "application/zip")
+                                } catch (failure: Exception) {
+                                    onBackupMessage("Không chia sẻ được tệp sao lưu: ${failure.localizedMessage ?: "lỗi tệp"}")
+                                } finally { working = false }
+                            }
+                        },
+                        enabled = !working,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null)
+                        Text("  Chia sẻ")
+                    }
                 }
                 OutlinedButton(
                     onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
@@ -7111,7 +7345,7 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Restore, contentDescription = null)
-                    Text("  Nhập file ZIP")
+                    Text("  Nhập file")
                 }
                 if (working) {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -7145,17 +7379,27 @@ private fun SettingsScreen(
                     Text("  Đồng bộ thay đổi 30 ngày", style = MaterialTheme.typography.titleMedium)
                 }
                 Text(
-                    "Tệp JSON chứa các lần nhập/xuất kho trong 1 tháng gần nhất. " +
-                        "Khi nhập, thay đổi từ máy kia được cộng/trừ tiếp vào tồn và lịch sử tại đây; " +
-                        "mỗi thay đổi chỉ áp dụng một lần. Sau đó xuất tệp ngược lại để máy kia nhập."
+                    "Tệp JSON gồm thay đổi tồn kho trong 30 ngày và giá bán riêng của từng đơn vị. " +
+                        "Khi nhập, tồn được cộng/trừ tiếp vào lịch sử; thay đổi chỉ áp dụng một lần, " +
+                        "còn giá bán được cập nhật theo sản phẩm và đơn vị khớp tên."
                 )
-                Button(
-                    onClick = { syncExportLauncher.launch("QL-kho-dong-bo-30-ngay.json") },
-                    enabled = !working,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null)
-                    Text("  Xuất file đồng bộ")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { syncExportLauncher.launch(FileExportNames.sync()) },
+                        enabled = !working,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null)
+                        Text("  Xuất file")
+                    }
+                    OutlinedButton(
+                        onClick = onShareSyncFile,
+                        enabled = !working,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null)
+                        Text("  Chia sẻ")
+                    }
                 }
                 OutlinedButton(
                     onClick = {
@@ -7171,7 +7415,7 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null)
-                    Text("  Nhập file đồng bộ")
+                    Text("  Nhập file")
                 }
             }
         }
@@ -8147,4 +8391,56 @@ private fun orderStatus(value: String): String = when (value) {
     "PARTIALLY_PAID" -> "Thanh toán một phần"
     "CANCELLED" -> "Đã hủy"
     else -> "Chưa thanh toán"
+}
+
+private fun createShareDestination(context: Context, fileName: String): Uri {
+    val directory = File(context.cacheDir, "shared-files")
+    if (!directory.exists() && !directory.mkdirs()) {
+        throw IOException("Không tạo được thư mục chia sẻ tệp.")
+    }
+    val file = File(directory, fileName)
+    if (file.exists() && !file.delete()) throw IOException("Không thể thay tệp chia sẻ cũ.")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+}
+
+private fun launchFileShare(context: Context, uri: Uri, mimeType: String) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newUri(context.contentResolver, "Tệp QL-kho", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(send, "Chia sẻ tệp QL-kho")
+    if (context !is Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(chooser)
+}
+
+private fun contentDisplayName(context: Context, uri: Uri): String? =
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor ->
+            if (!cursor.moveToFirst()) null
+            else cursor.getString(cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 } ?: 0)
+        }
+
+private fun collectSettingsBackupValues(
+    preferences: android.content.SharedPreferences,
+    warehousePrefix: String
+): Map<String, String> {
+    val safeKeys = setOf(
+        "theme_mode", "background_hex", "button_hex", "secondary_hex", "text_hex",
+        "custom_text_enabled", "bottom_tab_height_dp", "bottom_tab_spacing_dp",
+        "glass_effect_enabled", "glass_blur_dp", "glass_alpha",
+        "low_stock_notifications_enabled", KhoViewModel.SYNC_AUTO_CREATE_KEY
+    )
+    val values = safeKeys.mapNotNull { key ->
+        preferences.all[key]?.let { value -> key to value.toString() }
+    }.toMap().toMutableMap()
+    val uiSuffixes = setOf(
+        "sort_field", "sort_ascending", "unit_filter", "add_fab_x", "add_fab_y",
+        "filter_fab_x", "filter_fab_y", "qr_fab_x", "qr_fab_y"
+    )
+    uiSuffixes.forEach { suffix ->
+        preferences.all["$warehousePrefix$suffix"]?.let { values["ui.$suffix"] = it.toString() }
+    }
+    return values
 }

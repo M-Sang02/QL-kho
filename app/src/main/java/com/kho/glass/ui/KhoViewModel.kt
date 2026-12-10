@@ -282,35 +282,46 @@ class KhoViewModel(
         message = "Đã nhập dữ liệu kho; hàng bỏ qua không bị thay đổi và đơn cũ được giữ."
     }
 
-    fun exportSyncFile(uri: Uri) = performAction {
-        val count = withContext(Dispatchers.IO) {
+    fun exportSyncFile(uri: Uri, onExported: (() -> Unit)? = null) = performAction {
+        val counts = withContext(Dispatchers.IO) {
             val changes = store.exportSyncMovements()
-            MovementSync.write(getApplication<Application>(), uri, changes)
-            changes.size
+            val prices = store.exportSyncSellPrices()
+            MovementSync.write(getApplication<Application>(), uri, changes, prices)
+            changes.size to prices.size
         }
-        message = if (count == 0) {
-            "Không có thay đổi kho nào trong 30 ngày để xuất."
+        message = if (counts.first == 0 && counts.second == 0) {
+            "Không có dữ liệu kho để xuất."
         } else {
-            "Đã xuất $count thay đổi kho trong 30 ngày."
+            "Đã xuất ${counts.first} thay đổi kho và ${counts.second} giá bán."
         }
+        onExported?.invoke()
     }
 
     fun importSyncFile(uri: Uri, autoCreateMissing: Boolean = false) = performAction {
-        val (entries, missing) = withContext(Dispatchers.IO) {
+        val (fileData, missing) = withContext(Dispatchers.IO) {
             val parsed = MovementSync.read(getApplication<Application>(), uri)
-            parsed to store.missingSyncUnits(parsed)
+            parsed to store.missingSyncUnits(parsed.movements)
         }
         if (missing.isEmpty() || autoCreateMissing) {
-            val result = withContext(Dispatchers.IO) {
-                store.applySyncedMovements(entries, createMissingUnits = autoCreateMissing)
+            val (result, priceCount) = withContext(Dispatchers.IO) {
+                val applied = store.applySyncedMovements(
+                    fileData.movements,
+                    createMissingUnits = autoCreateMissing
+                )
+                val pricesApplied = store.applySyncedSellPrices(fileData.prices)
+                applied to pricesApplied
             }
-            message = syncResultMessage(result) + if (missing.isNotEmpty() && autoCreateMissing) {
+            message = syncResultMessage(result) + " Đã cập nhật $priceCount giá bán." + if (missing.isNotEmpty() && autoCreateMissing) {
                 " Đã tự tạo ${missing.size} sản phẩm/đơn vị mới."
             } else {
                 ""
             }
         } else {
-            syncImportRequest = SyncImportRequest(entries = entries, missingUnits = missing)
+            syncImportRequest = SyncImportRequest(
+                entries = fileData.movements,
+                missingUnits = missing,
+                prices = fileData.prices
+            )
         }
     }
 
@@ -320,10 +331,12 @@ class KhoViewModel(
         if (dontAskAgain) {
             syncPreferences().edit().putBoolean(SYNC_AUTO_CREATE_KEY, true).apply()
         }
-        val result = withContext(Dispatchers.IO) {
-            store.applySyncedMovements(request.entries, createMissingUnits = true)
+        val (result, priceCount) = withContext(Dispatchers.IO) {
+            val applied = store.applySyncedMovements(request.entries, createMissingUnits = true)
+            val pricesApplied = store.applySyncedSellPrices(request.prices)
+            applied to pricesApplied
         }
-        message = syncResultMessage(result)
+        message = syncResultMessage(result) + ". Đã cập nhật $priceCount giá bán."
     }
 
     fun dismissSyncImport() {

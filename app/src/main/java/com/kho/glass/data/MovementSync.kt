@@ -32,7 +32,19 @@ data class SyncMissingUnit(
 
 data class SyncImportRequest(
     val entries: List<SyncedMovement>,
-    val missingUnits: List<SyncMissingUnit>
+    val missingUnits: List<SyncMissingUnit>,
+    val prices: List<SyncedSellPrice> = emptyList()
+)
+
+data class SyncedSellPrice(
+    val productName: String,
+    val unitName: String,
+    val sellPrice: Long
+)
+
+data class SyncFileData(
+    val movements: List<SyncedMovement>,
+    val prices: List<SyncedSellPrice>
 )
 
 object MovementSync {
@@ -51,7 +63,12 @@ object MovementSync {
     private const val MAX_MOVEMENTS = 20_000
     private const val MAX_FILE_BYTES = 8 * 1024 * 1024
 
-    fun write(context: Context, destination: Uri, movements: List<SyncedMovement>) {
+    fun write(
+        context: Context,
+        destination: Uri,
+        movements: List<SyncedMovement>,
+        prices: List<SyncedSellPrice> = emptyList()
+    ) {
         val manifest = JSONObject()
             .put("formatVersion", MANIFEST_VERSION)
             .put("windowDays", WINDOW_DAYS)
@@ -70,12 +87,22 @@ object MovementSync {
             )
         }
         manifest.put("movements", array)
+        val priceArray = JSONArray()
+        prices.forEach { price ->
+            priceArray.put(
+                JSONObject()
+                    .put("product", price.productName)
+                    .put("unit", price.unitName)
+                    .put("sellPrice", price.sellPrice)
+            )
+        }
+        manifest.put("prices", priceArray)
         val output = context.contentResolver.openOutputStream(destination, "w")
             ?: throw IOException("Không mở được tệp đồng bộ để ghi.")
         output.buffered().use { it.write(manifest.toString().toByteArray(Charsets.UTF_8)) }
     }
 
-    fun read(context: Context, source: Uri): List<SyncedMovement> {
+    fun read(context: Context, source: Uri): SyncFileData {
         val input = context.contentResolver.openInputStream(source)
             ?: throw IOException("Không mở được tệp đồng bộ.")
         val bytes = ByteArrayOutputStream()
@@ -125,6 +152,21 @@ object MovementSync {
             }
             parsed += SyncedMovement(id, productName, unitName, unitType, type, delta, happenedAt)
         }
-        return parsed
+        val prices = mutableListOf<SyncedSellPrice>()
+        manifest.optJSONArray("prices")?.let { priceArray ->
+            require(priceArray.length() <= MAX_MOVEMENTS) { "Tệp đồng bộ có quá nhiều mức giá." }
+            for (index in 0 until priceArray.length()) {
+                val item = priceArray.optJSONObject(index)
+                    ?: throw IOException("Tệp đồng bộ có mức giá không hợp lệ.")
+                val product = item.optString("product").trim()
+                val unit = item.optString("unit").trim()
+                val price = item.optLong("sellPrice", -1L)
+                require(product.isNotBlank() && unit.isNotBlank() && price >= 0L) {
+                    "Tệp đồng bộ có mức giá thiếu thông tin hoặc không hợp lệ."
+                }
+                prices += SyncedSellPrice(product, unit, price)
+            }
+        }
+        return SyncFileData(parsed, prices)
     }
 }

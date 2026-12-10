@@ -14,6 +14,7 @@ import com.kho.glass.ui.KhoRoot
 
 class MainActivity : ComponentActivity() {
     private val sharedImageUri = mutableStateOf<Uri?>(null)
+    private val sharedFileUri = mutableStateOf<Uri?>(null)
     private val sharedText = mutableStateOf<String?>(null)
     private val shortcutAction = mutableStateOf<String?>(null)
 
@@ -23,11 +24,14 @@ class MainActivity : ComponentActivity() {
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         )
         sharedImageUri.value = extractSharedImage(intent)
+        sharedFileUri.value = extractSharedFile(intent)
         sharedText.value = extractSharedText(intent)
         shortcutAction.value = extractShortcutAction(intent)
         setContent {
             KhoRoot(
                 sharedImageUri = sharedImageUri.value,
+                sharedFileUri = sharedFileUri.value,
+                onSharedFileHandled = { sharedFileUri.value = null },
                 onSharedImageHandled = { sharedImageUri.value = null },
                 sharedText = sharedText.value,
                 onSharedTextHandled = { sharedText.value = null },
@@ -57,6 +61,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         sharedImageUri.value = extractSharedImage(intent)
+        sharedFileUri.value = extractSharedFile(intent)
         sharedText.value = extractSharedText(intent)
         shortcutAction.value = extractShortcutAction(intent)
     }
@@ -101,5 +106,17 @@ class MainActivity : ComponentActivity() {
     private fun extractSharedText(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return null
         return intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    }
+
+    private fun extractSharedFile(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_SEND || intent.type == "text/plain" ||
+            intent.type?.startsWith("image/") == true
+        ) return null
+        return if (android.os.Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        } ?: intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
     }
 }

@@ -37,9 +37,9 @@ data class AppAppearance(
     val customTextEnabled: Boolean = false,
     val bottomTabHeightDp: Float = 64f,
     val bottomTabSpacingDp: Float = 10f,
-    val glassEffectEnabled: Boolean = false,
-    val glassBlurDp: Float = 18f,
-    val glassBackgroundAlpha: Float = 0.32f
+    val glassEffectEnabled: Boolean = true,
+    val glassBlurDp: Float = 10f,
+    val glassBackgroundAlpha: Float = 0.80f
 )
 
 @Composable
